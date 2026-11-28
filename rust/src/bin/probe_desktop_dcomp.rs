@@ -38,16 +38,24 @@ struct ProbeArgs {
     mode: Mode,
     layer: ZLayer,
     layered_alpha: Option<u8>,
+    require_existing_workerw: bool,
 }
 
 fn options(args: impl IntoIterator<Item = String>) -> Result<ProbeArgs, &'static str> {
     let mut args: Vec<String> = args.into_iter().collect();
     let mut top_level = None;
+    let mut require_existing_workerw = false;
     let mut remaining = Vec::new();
     for arg in args {
         let placement = match arg.as_str() {
             "--top-level-below-progman" => Some(ZLayer::TopLevelBelowProgman),
             "--top-level-above-progman" => Some(ZLayer::TopLevelAboveProgman),
+            "--require-existing-workerw" => {
+                if std::mem::replace(&mut require_existing_workerw, true) {
+                    return Err("--require-existing-workerw cannot repeat");
+                }
+                continue;
+            }
             _ => None,
         };
         if let Some(placement) = placement {
@@ -59,6 +67,16 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<ProbeArgs, &'static
         }
     }
     args = remaining;
+    if require_existing_workerw
+        && (args.first().is_none_or(|arg| arg != "--attach-modern")
+            || !args.iter().any(|arg| arg == "--duration-ms")
+            || args.iter().any(|arg| arg == "--above-icon-view")
+            || top_level.is_some())
+    {
+        return Err(
+            "--require-existing-workerw requires below-DefView --attach-modern --duration-ms 1..10000",
+        );
+    }
     if top_level.is_some()
         && (args
             .iter()
@@ -102,7 +120,38 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<ProbeArgs, &'static
             mode,
             layer,
             layered_alpha,
+            require_existing_workerw,
         }),
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WorkerW<Handle> {
+    hwnd: Handle,
+    parent: Handle,
+    owner: u32,
+    visible: bool,
+    below_defview: bool,
+    rect: Option<[i32; 4]>,
+    progman_rect: Option<[i32; 4]>,
+}
+
+#[cfg(any(windows, test))]
+impl<Handle: PartialEq> WorkerW<Handle> {
+    fn is_usable(&self, progman: Handle, explorer_pid: u32) -> bool {
+        let (Some([left, top, right, bottom]), Some([p_left, p_top, p_right, p_bottom])) =
+            (self.rect, self.progman_rect)
+        else {
+            return false;
+        };
+        explorer_pid != 0
+            && self.owner == explorer_pid
+            && self.parent == progman
+            && self.visible
+            && self.below_defview
+            && left.max(p_left) < right.min(p_right)
+            && top.max(p_top) < bottom.min(p_bottom)
     }
 }
 
@@ -134,7 +183,7 @@ fn main() -> std::process::ExitCode {
         Ok(mode) => mode,
         Err(message) => {
             eprintln!(
-                "REFUSED {message}; use --inspect or --attach-modern [--duration-ms 1..10000] [--layered-alpha 0|128|255] [--above-icon-view] or --attach-modern --duration-ms 1..10000 (--top-level-below-progman | --top-level-above-progman)"
+                "REFUSED {message}; use --inspect or --attach-modern [--duration-ms 1..10000] [--layered-alpha 0|128|255] [--above-icon-view] or --attach-modern --duration-ms 1..10000 (--require-existing-workerw | --top-level-below-progman | --top-level-above-progman)"
             );
             return std::process::ExitCode::FAILURE;
         }
@@ -159,14 +208,14 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 mod probe {
-    use super::{ProbeArgs, ZLayer, require_modern};
+    use super::{ProbeArgs, WorkerW, ZLayer, require_modern};
     use std::{
         thread,
         time::{Duration, Instant},
     };
     use windows::{
         Win32::{
-            Foundation::{COLORREF, HMODULE, HWND},
+            Foundation::{COLORREF, ERROR_SUCCESS, HMODULE, HWND, SetLastError},
             Graphics::{
                 Direct3D::{D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL},
                 Direct3D11::{
@@ -190,16 +239,18 @@ mod probe {
             System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
             UI::WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW,
-                GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, GetLayeredWindowAttributes, GetParent,
-                GetShellWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
-                HWND_BOTTOM, HWND_TOP, IsWindow, IsWindowVisible, LAYERED_WINDOW_ATTRIBUTES_FLAGS,
-                LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-                SetLayeredWindowAttributes, SetWindowPos, TranslateMessage, WS_CHILD,
-                WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+                GA_PARENT, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, GetAncestor,
+                GetLayeredWindowAttributes, GetParent, GetShellWindow, GetWindow, GetWindowLongW,
+                GetWindowRect, GetWindowThreadProcessId, HWND_BOTTOM, HWND_TOP, IsWindow,
+                IsWindowVisible, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, MSG, PM_REMOVE,
+                PeekMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+                SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos,
+                TranslateMessage, WS_CHILD, WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+                WS_POPUP,
             },
         },
-        core::{Interface, w},
+        core::{Interface, PCWSTR, w},
     };
     use yuauy_wallpaper::workerw_probe_options::{DesktopTopology, Mode};
 
@@ -300,9 +351,11 @@ mod probe {
     struct Host {
         progman: HWND,
         defview: HWND,
+        shell: HWND,
         owner: u32,
         topology: DesktopTopology,
         matches_shell: bool,
+        required_workerw: Option<WorkerW<HWND>>,
     }
     fn inspect() -> Result<Host, Outcome> {
         // SAFETY: these queries only read the current desktop; no shell messages.
@@ -319,7 +372,8 @@ mod probe {
         let topology = DesktopTopology {
             has_progman: true,
             has_defview_child: true,
-            has_workerw_child: false, // Deliberately irrelevant for this strategy.
+            has_workerw_child: unsafe { FindWindowExW(Some(progman), None, w!("WorkerW"), None) }
+                .is_ok(),
             raised_desktop: unsafe { GetWindowLongW(progman, GWL_EXSTYLE) } as u32
                 & WS_EX_NOREDIRECTIONBITMAP.0
                 != 0,
@@ -330,17 +384,72 @@ mod probe {
         Ok(Host {
             progman,
             defview,
+            shell,
             owner,
             topology,
             matches_shell,
+            required_workerw: None,
         })
     }
+
+    fn unique_direct_child(parent: HWND, class: PCWSTR) -> Result<Option<HWND>, &'static str> {
+        // A null title restricts this to class lookup without querying window text.
+        let find = |after| unsafe {
+            SetLastError(ERROR_SUCCESS);
+            match FindWindowExW(Some(parent), after, class, None) {
+                Ok(hwnd) => Ok(Some(hwnd)),
+                Err(error) if error.code().0 == 0 => Ok(None),
+                Err(_) => Err("direct_child_query_failed"),
+            }
+        };
+        let first = find(None)?;
+        if let Some(hwnd) = first
+            && find(Some(hwnd))?.is_some()
+        {
+            return Err("multiple_direct_children_of_class");
+        }
+        Ok(first)
+    }
+
+    fn bounds(hwnd: HWND) -> Option<[i32; 4]> {
+        let mut rect = Default::default();
+        unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
+        Some([rect.left, rect.top, rect.right, rect.bottom])
+    }
+
+    fn observe_workerw(host: &Host) -> Result<WorkerW<HWND>, &'static str> {
+        if unique_direct_child(host.progman, w!("SHELLDLL_DefView"))? != Some(host.defview) {
+            return Err("direct_DefView_changed");
+        }
+        let hwnd =
+            unique_direct_child(host.progman, w!("WorkerW"))?.ok_or("direct_WorkerW_absent")?;
+        if !host.topology.has_workerw_child {
+            return Err("direct_WorkerW_changed");
+        }
+        Ok(WorkerW {
+            hwnd,
+            parent: unsafe { GetAncestor(hwnd, GA_PARENT) },
+            owner: pid(hwnd),
+            visible: unsafe { IsWindowVisible(hwnd).as_bool() },
+            below_defview: is_below(hwnd, host.defview),
+            rect: bounds(hwnd),
+            progman_rect: bounds(host.progman),
+        })
+    }
+
     fn validate(host: &Host, mode: Mode) -> Result<(), Outcome> {
         let now = inspect()?;
         require_modern(mode, now.topology, now.matches_shell)
             .map_err(|e| Outcome::Skip(e.to_owned()))?;
         if now.progman != host.progman || now.defview != host.defview || now.owner != host.owner {
             return Err(Outcome::Skip("Explorer_topology_changed".to_owned()));
+        }
+        if let Some(workerw) = host.required_workerw
+            && (now.shell != host.shell || observe_workerw(&now) != Ok(workerw))
+        {
+            return Err(Outcome::Skip(
+                "required_WorkerW_topology_changed visual_wallpaper=UNVERIFIED".to_owned(),
+            ));
         }
         Ok(())
     }
@@ -353,12 +462,19 @@ mod probe {
             ZLayer::TopLevelBelowProgman => (defview, hwnd),
             ZLayer::TopLevelAboveProgman => (hwnd, defview),
         };
-        let mut current = start;
+        is_below(target, start)
+    }
+
+    fn is_below(hwnd: HWND, anchor: HWND) -> bool {
+        let mut current = anchor;
         for _ in 0..128 {
             let Some(next) = (unsafe { GetWindow(current, GW_HWNDNEXT) }).ok() else {
                 break;
             };
-            if next == target {
+            if next == anchor {
+                break;
+            }
+            if next == hwnd {
                 return true;
             }
             current = next;
@@ -366,7 +482,12 @@ mod probe {
         false
     }
 
-    fn validate_owned(hwnd: HWND, host: &Host, layer: ZLayer) -> Result<(), Outcome> {
+    fn validate_owned(
+        hwnd: HWND,
+        host: &Host,
+        layer: ZLayer,
+        expected_visible: bool,
+    ) -> Result<(), Outcome> {
         let top_level = layer.is_top_level();
         let expected_parent = if top_level { None } else { Some(host.progman) };
         let actual_parent = unsafe { GetParent(hwnd) }.ok();
@@ -376,11 +497,14 @@ mod probe {
             host.defview
         };
         let parent_ok = actual_parent == expected_parent;
-        let order_ok = expected_relative_order(hwnd, anchor, layer);
+        let order_ok = expected_relative_order(hwnd, anchor, layer)
+            && host
+                .required_workerw
+                .is_none_or(|workerw| is_below(workerw.hwnd, hwnd));
         let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
-        if !parent_ok || !order_ok || !visible {
+        if !parent_ok || !order_ok || visible != expected_visible {
             return Err(Outcome::Fail(format!(
-                "owned_window_parent_zorder_or_visibility_changed placement={} parent_ok={parent_ok} order_ok={order_ok} visible={visible} actual_parent={actual_parent:?} expected_parent={expected_parent:?} own_prev={:?} own_next={:?} anchor_prev={:?} anchor_next={:?}",
+                "owned_window_parent_zorder_or_visibility_changed placement={} parent_ok={parent_ok} order_ok={order_ok} visible={visible} expected_visible={expected_visible} actual_parent={actual_parent:?} expected_parent={expected_parent:?} own_prev={:?} own_next={:?} anchor_prev={:?} anchor_next={:?}",
                 layer.name(),
                 unsafe { GetWindow(hwnd, GW_HWNDPREV) }.ok(),
                 unsafe { GetWindow(hwnd, GW_HWNDNEXT) }.ok(),
@@ -395,19 +519,39 @@ mod probe {
         let mode = args.mode;
         let layer = args.layer;
         let layered_alpha = args.layered_alpha;
-        let host = inspect()?;
+        let mut host = inspect()?;
+        let attach_eligible = require_modern(
+            Mode::AttachModern { duration_ms: 1 },
+            host.topology,
+            host.matches_shell,
+        )
+        .is_ok();
+        let workerw_observations = if mode == Mode::Inspect || args.require_existing_workerw {
+            let workerw = observe_workerw(&host);
+            let verified = workerw
+                .ok()
+                .filter(|workerw| attach_eligible && workerw.is_usable(host.progman, host.owner));
+            let report = format!(
+                "has_workerw_child={} workerw={workerw:?} workerw_eligible={}",
+                host.topology.has_workerw_child,
+                verified.is_some(),
+            );
+            if args.require_existing_workerw {
+                println!("READ_ONLY_WORKERW {report} visual_wallpaper=UNVERIFIED");
+                host.required_workerw = Some(verified.ok_or_else(|| {
+                    Outcome::Skip(
+                        "required_WorkerW_unavailable visual_wallpaper=UNVERIFIED".to_owned(),
+                    )
+                })?);
+            }
+            report
+        } else {
+            String::new()
+        };
         if mode == Mode::Inspect {
             return Ok(format!(
-                "INSPECT_ONLY raised={} same_icon_owner={} matches_Explorer={} attach_eligible={} composition=NOT_RUN visual_wallpaper=UNVERIFIED",
-                host.topology.raised_desktop,
-                host.topology.same_icon_owner,
-                host.matches_shell,
-                require_modern(
-                    Mode::AttachModern { duration_ms: 1 },
-                    host.topology,
-                    host.matches_shell
-                )
-                .is_ok()
+                "INSPECT_ONLY raised={} same_icon_owner={} matches_Explorer={} attach_eligible={attach_eligible} {workerw_observations} composition=NOT_RUN visual_wallpaper=UNVERIFIED",
+                host.topology.raised_desktop, host.topology.same_icon_owner, host.matches_shell,
             ));
         }
         let duration_ms = require_modern(mode, host.topology, host.matches_shell)
@@ -576,27 +720,43 @@ mod probe {
                 unsafe { GetWindow(host.progman, GW_HWNDPREV) }.unwrap_or(HWND_TOP)
             }
         };
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                Some(insert_after),
-                x,
-                y,
-                220,
-                190,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            )
-        }
-        .map_err(|e| failure("SetWindowPos_owned_window", e))?;
+        let show_now = if host.required_workerw.is_some() {
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER
+        } else {
+            SWP_NOACTIVATE | SWP_SHOWWINDOW
+        };
+        unsafe { SetWindowPos(hwnd, Some(insert_after), x, y, 220, 190, show_now) }
+            .map_err(|e| failure("SetWindowPos_owned_window", e))?;
         validate(&host, mode)?;
-        validate_owned(hwnd, &host, layer)?;
+        if host.required_workerw.is_some() {
+            validate_owned(hwnd, &host, layer, false)?;
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE
+                        | SWP_NOSIZE
+                        | SWP_NOZORDER
+                        | SWP_NOOWNERZORDER
+                        | SWP_NOACTIVATE
+                        | SWP_SHOWWINDOW,
+                )
+            }
+            .map_err(|e| failure("show_owned_window", e))?;
+            validate(&host, mode)?;
+        }
+        validate_owned(hwnd, &host, layer, true)?;
         let started = Instant::now();
         let mut frames = 0u32;
         let mut busy = 0u32;
         let mut last_hr = 0u32;
         while started.elapsed() < Duration::from_millis(duration_ms) {
             validate(&host, mode)?;
-            validate_owned(hwnd, &host, layer)?;
+            validate_owned(hwnd, &host, layer, true)?;
             // Opaque saturated magenta, distinct from the legacy lime marker.
             unsafe { context.ClearRenderTargetView(&view, &[0.95, 0.03, 0.75, 1.0]) };
             // No blocking vblank wait in this bounded diagnostic; not an FPS test.
@@ -629,7 +789,7 @@ mod probe {
             );
         }
         validate(&host, mode)?;
-        validate_owned(hwnd, &host, layer)?;
+        validate_owned(hwnd, &host, layer, true)?;
         tree.detach().map_err(|e| failure("DetachCommit", e))?;
         drop(view);
         drop(texture);
@@ -653,10 +813,11 @@ mod probe {
             )));
         }
         Ok(format!(
-            "API_SUBMISSIONS_ONLY path=dcomp_composition_flip_sequential placement={} layered={} driver=warp feature_level=0x{:x} present_s_ok={frames} busy={busy} last_present_hresult=0x{last_hr:08x} duration_ms={duration_ms} sibling_order_verified=true parent={} {cleanup}=true visual_wallpaper=UNVERIFIED requires_live_screenshot=true",
+            "API_SUBMISSIONS_ONLY path=dcomp_composition_flip_sequential placement={} layered={} driver=warp feature_level=0x{:x} present_s_ok={frames} busy={busy} last_present_hresult=0x{last_hr:08x} duration_ms={duration_ms} sibling_order_verified=true require_existing_workerw={} parent={} {cleanup}=true visual_wallpaper=UNVERIFIED requires_live_screenshot=true",
             layer.name(),
             layered_readback,
             level.0,
+            args.require_existing_workerw,
             if top_level { "NONE" } else { "Progman" }
         ))
     }
@@ -678,13 +839,106 @@ mod tests {
         }
     }
     #[test]
+    fn existing_workerw_requires_explicit_bounded_below_defview_attach() {
+        let flag = "--require-existing-workerw";
+        for duration in ["1", "10000"] {
+            let args = parse(&["--attach-modern", "--duration-ms", duration, flag]).unwrap();
+            assert_eq!(args.layer, ZLayer::BelowDefView);
+            assert!(args.require_existing_workerw);
+            assert_eq!(
+                args.mode,
+                Mode::AttachModern {
+                    duration_ms: duration.parse().unwrap()
+                }
+            );
+        }
+        assert!(
+            parse(&[
+                "--attach-modern",
+                "--duration-ms",
+                "100",
+                flag,
+                "--layered-alpha",
+                "255"
+            ])
+            .is_ok()
+        );
+        for args in [
+            vec![flag],
+            vec!["--inspect", flag],
+            vec!["--attach-modern", flag],
+            vec!["--attach-modern", "--duration-ms", flag],
+            vec!["--attach-modern", "--duration-ms", "0", flag],
+            vec!["--attach-modern", "--duration-ms", "10001", flag],
+            vec!["--attach", "--duration-ms", "100", flag],
+            vec!["--attach-modern", "--duration-ms", "100", flag, flag],
+            vec![
+                "--attach-modern",
+                "--duration-ms",
+                "100",
+                flag,
+                "--above-icon-view",
+            ],
+            vec![
+                "--attach-modern",
+                "--duration-ms",
+                "100",
+                flag,
+                "--top-level-below-progman",
+            ],
+            vec![
+                "--attach-modern",
+                "--duration-ms",
+                "100",
+                flag,
+                "--top-level-above-progman",
+            ],
+        ] {
+            assert!(parse(&args).is_err(), "unexpectedly accepted {args:?}");
+        }
+    }
+    #[test]
+    fn workerw_must_match_parent_owner_visibility_geometry_and_order() {
+        let worker = WorkerW {
+            hwnd: 30,
+            parent: 10,
+            owner: 40,
+            visible: true,
+            below_defview: true,
+            rect: Some([-200, 0, 100, 300]),
+            progman_rect: Some([-200, 0, 500, 400]),
+        };
+        assert!(worker.is_usable(10, 40));
+        assert!(!worker.is_usable(11, 40));
+        assert!(!worker.is_usable(10, 41));
+        assert!(!WorkerW { owner: 0, ..worker }.is_usable(10, 0));
+        assert!(
+            !WorkerW {
+                visible: false,
+                ..worker
+            }
+            .is_usable(10, 40)
+        );
+        assert!(
+            !WorkerW {
+                below_defview: false,
+                ..worker
+            }
+            .is_usable(10, 40)
+        );
+        for rect in [None, Some([0, 0, 0, 300]), Some([500, 0, 600, 300])] {
+            assert!(!WorkerW { rect, ..worker }.is_usable(10, 40));
+        }
+    }
+    #[test]
     fn safe_default_and_duration_boundaries() {
         assert_eq!(
             parse(&[]),
             Ok(ProbeArgs {
                 mode: Mode::Inspect,
                 layer: ZLayer::BelowDefView,
-                layered_alpha: None
+                layered_alpha: None,
+                require_existing_workerw: false,
             })
         );
         assert_eq!(
@@ -692,7 +946,8 @@ mod tests {
             Ok(ProbeArgs {
                 mode: Mode::Inspect,
                 layer: ZLayer::BelowDefView,
-                layered_alpha: None
+                layered_alpha: None,
+                require_existing_workerw: false,
             })
         );
         assert_eq!(
@@ -700,7 +955,8 @@ mod tests {
             Ok(ProbeArgs {
                 mode: Mode::AttachModern { duration_ms: 3000 },
                 layer: ZLayer::BelowDefView,
-                layered_alpha: None
+                layered_alpha: None,
+                require_existing_workerw: false,
             })
         );
         assert_eq!(
@@ -713,7 +969,8 @@ mod tests {
             Ok(ProbeArgs {
                 mode: Mode::AttachModern { duration_ms: 5000 },
                 layer: ZLayer::AboveDefView,
-                layered_alpha: None
+                layered_alpha: None,
+                require_existing_workerw: false,
             })
         );
         for alpha in ["0", "128", "255"] {
@@ -729,6 +986,7 @@ mod tests {
                     mode: Mode::AttachModern { duration_ms: 100 },
                     layer: ZLayer::BelowDefView,
                     layered_alpha: Some(alpha.parse::<u8>().unwrap()),
+                    require_existing_workerw: false,
                 })
             );
         }
@@ -743,6 +1001,7 @@ mod tests {
                 mode: Mode::AttachModern { duration_ms: 3000 },
                 layer: ZLayer::AboveDefView,
                 layered_alpha: Some(128),
+                require_existing_workerw: false,
             })
         );
         for duration in ["1", "10000"] {
@@ -867,6 +1126,7 @@ mod tests {
                     },
                     layer,
                     layered_alpha: None,
+                    require_existing_workerw: false,
                 });
                 assert_eq!(
                     parse(&["--attach-modern", "--duration-ms", duration, flag]),
