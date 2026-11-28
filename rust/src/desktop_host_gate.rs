@@ -5,6 +5,8 @@
 //! icon-interaction verification and child-window cleanup readback. Synthetic
 //! unit tests only prove the policy logic; they do not approve a desktop host.
 
+use std::num::NonZeroUsize;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
     BelowIcons,
@@ -55,6 +57,8 @@ pub enum GateBlocker {
     IconsNotPreserved,
     CleanupUnverified,
     CleanupVisualMismatch,
+    RecoverySequenceUnverified,
+    RecoveryTopologyUnverified,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,4 +109,70 @@ pub fn decide(evidence: CompositorEvidence) -> GateDecision {
         return GateDecision::Blocked(Block::CleanupVisualMismatch);
     }
     GateDecision::HostAccepted
+}
+
+/// Identity of an independently verified existing-WorkerW topology.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostTopology {
+    pub explorer_pid: u32,
+    pub shell: usize,
+    pub progman: usize,
+    pub defview: usize,
+    pub workerw: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TopologyObservation {
+    pub sequence: u64,
+    /// Missing, ambiguous, or otherwise unverified topology is `None`.
+    pub verified: Option<HostTopology>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnedWindowAbsence {
+    pub sequence: u64,
+    pub window: NonZeroUsize,
+}
+
+/// Evidence for one recovery attempt. Sequences come from a single observer
+/// in observation order. An observed discontinuity invalidates the old run
+/// even if the same PID and HWND values subsequently reappear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostRecoveryEvidence {
+    pub previous: HostTopology,
+    pub previous_owned_window: NonZeroUsize,
+    pub last_loss: TopologyObservation,
+    pub cleanup: Option<OwnedWindowAbsence>,
+    /// Fresh verification before the new attachment and its compositor evidence.
+    pub run_topology: TopologyObservation,
+    /// Latest verification after the new run, including its cleanup.
+    pub current: TopologyObservation,
+    /// Observations from the run begun at `run_topology`.
+    pub compositor: CompositorEvidence,
+}
+
+/// Accept recovery only after loss, old HWND absence, and a fresh verified
+/// attachment run in that order. Callers must supply the latest loss, including
+/// any loss during or after the candidate run.
+pub fn decide_recovery(evidence: HostRecoveryEvidence) -> GateDecision {
+    use GateBlocker as Block;
+    let Some(cleanup) = evidence.cleanup else {
+        return GateDecision::Blocked(Block::CleanupUnverified);
+    };
+    if cleanup.window != evidence.previous_owned_window {
+        return GateDecision::Blocked(Block::CleanupUnverified);
+    }
+    if evidence.last_loss.verified == Some(evidence.previous)
+        || evidence.last_loss.sequence >= cleanup.sequence
+        || cleanup.sequence >= evidence.run_topology.sequence
+        || evidence.run_topology.sequence >= evidence.current.sequence
+    {
+        return GateDecision::Blocked(Block::RecoverySequenceUnverified);
+    }
+    if evidence.run_topology.verified.is_none()
+        || evidence.run_topology.verified != evidence.current.verified
+    {
+        return GateDecision::Blocked(Block::RecoveryTopologyUnverified);
+    }
+    decide(evidence.compositor)
 }

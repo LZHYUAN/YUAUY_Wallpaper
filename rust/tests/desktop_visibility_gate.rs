@@ -1,6 +1,8 @@
 //! A successful Present does not certify an Explorer-behind-icons wallpaper.
+use std::num::NonZeroUsize;
 use yuauy_wallpaper::desktop_host_gate::{
-    CompositorEvidence, GateBlocker, GateDecision, HostParent, Layer, decide,
+    CompositorEvidence, GateBlocker, GateDecision, HostParent, HostRecoveryEvidence, HostTopology,
+    Layer, OwnedWindowAbsence, TopologyObservation, decide, decide_recovery,
 };
 
 fn evidence(
@@ -128,5 +130,165 @@ fn success_without_d3d11_present_does_not_qualify() {
     assert_eq!(
         decide(evidence(Layer::BelowIcons, 0, Some(300), Some(true))),
         GateDecision::Blocked(GateBlocker::NoSuccessfulPresent)
+    );
+}
+
+fn recovery() -> HostRecoveryEvidence {
+    let previous = HostTopology {
+        explorer_pid: 1,
+        shell: 2,
+        progman: 3,
+        defview: 4,
+        workerw: 5,
+    };
+    let replacement = HostTopology {
+        explorer_pid: 6,
+        shell: 7,
+        progman: 8,
+        defview: 9,
+        workerw: 10,
+    };
+    let previous_owned_window = NonZeroUsize::new(11).unwrap();
+    HostRecoveryEvidence {
+        previous,
+        previous_owned_window,
+        last_loss: TopologyObservation {
+            sequence: 20,
+            verified: None,
+        },
+        cleanup: Some(OwnedWindowAbsence {
+            sequence: 21,
+            window: previous_owned_window,
+        }),
+        run_topology: TopologyObservation {
+            sequence: 22,
+            verified: Some(replacement),
+        },
+        current: TopologyObservation {
+            sequence: 23,
+            verified: Some(replacement),
+        },
+        compositor: evidence(Layer::BelowIcons, 303, Some(300), Some(true)),
+    }
+}
+
+#[test]
+fn recovery_requires_confirmed_absence_of_the_old_owned_window() {
+    let mut recovery = recovery();
+    assert_eq!(decide_recovery(recovery), GateDecision::HostAccepted);
+    let mut absence = recovery.cleanup.take().unwrap();
+    assert_eq!(
+        decide_recovery(recovery),
+        GateDecision::Blocked(GateBlocker::CleanupUnverified)
+    );
+    absence.window = NonZeroUsize::new(12).unwrap();
+    recovery.cleanup = Some(absence);
+    assert_eq!(
+        decide_recovery(recovery),
+        GateDecision::Blocked(GateBlocker::CleanupUnverified)
+    );
+}
+
+#[test]
+fn recovery_needs_a_verified_observation_after_loss_and_cleanup() {
+    let baseline = recovery();
+    for cleanup_sequence in [19, 20, 22, 23] {
+        let mut recovery = baseline;
+        recovery.cleanup.as_mut().unwrap().sequence = cleanup_sequence;
+        assert_eq!(
+            decide_recovery(recovery),
+            GateDecision::Blocked(GateBlocker::RecoverySequenceUnverified)
+        );
+    }
+    let mut recovery = baseline;
+    recovery.last_loss.verified = Some(recovery.previous);
+    assert_eq!(
+        decide_recovery(recovery),
+        GateDecision::Blocked(GateBlocker::RecoverySequenceUnverified)
+    );
+    recovery.last_loss.verified = None;
+    recovery.run_topology.verified = None;
+    assert_eq!(
+        decide_recovery(recovery),
+        GateDecision::Blocked(GateBlocker::RecoveryTopologyUnverified)
+    );
+    let mut recovery = baseline;
+    recovery.last_loss.verified = recovery.run_topology.verified;
+    assert_eq!(decide_recovery(recovery), GateDecision::HostAccepted);
+    recovery.current.sequence = recovery.run_topology.sequence;
+    assert_eq!(
+        decide_recovery(recovery),
+        GateDecision::Blocked(GateBlocker::RecoverySequenceUnverified)
+    );
+}
+
+#[test]
+fn loss_or_each_shell_identity_change_invalidates_the_run_evidence() {
+    let baseline = recovery();
+    let verified = baseline.run_topology.verified.unwrap();
+    for current in [
+        None,
+        Some(HostTopology {
+            explorer_pid: 19,
+            ..verified
+        }),
+        Some(HostTopology {
+            shell: 19,
+            ..verified
+        }),
+        Some(HostTopology {
+            progman: 19,
+            ..verified
+        }),
+        Some(HostTopology {
+            defview: 19,
+            ..verified
+        }),
+        Some(HostTopology {
+            workerw: 19,
+            ..verified
+        }),
+    ] {
+        let mut recovery = baseline;
+        recovery.current.verified = current;
+        assert_eq!(
+            decide_recovery(recovery),
+            GateDecision::Blocked(GateBlocker::RecoveryTopologyUnverified)
+        );
+    }
+}
+
+#[test]
+fn a_new_run_can_use_returned_handles_but_old_evidence_remains_stale() {
+    let mut recovery = recovery();
+    recovery.run_topology.verified = Some(recovery.previous);
+    recovery.current.verified = Some(recovery.previous);
+    assert_eq!(decide_recovery(recovery), GateDecision::HostAccepted);
+    recovery.run_topology.sequence = 19;
+    assert_eq!(
+        decide_recovery(recovery),
+        GateDecision::Blocked(GateBlocker::RecoverySequenceUnverified)
+    );
+}
+
+#[test]
+fn recovery_still_requires_fresh_visual_icon_and_cleanup_evidence() {
+    let mut recovery = recovery();
+    recovery.compositor.marker_pixels_during = None;
+    assert_eq!(
+        decide_recovery(recovery),
+        GateDecision::Blocked(GateBlocker::VisualEvidenceMissing)
+    );
+    recovery.compositor.marker_pixels_during = Some(300);
+    recovery.compositor.icons_preserved = None;
+    assert_eq!(
+        decide_recovery(recovery),
+        GateDecision::Blocked(GateBlocker::IconsNotPreserved)
+    );
+    recovery.compositor.icons_preserved = Some(true);
+    recovery.compositor.own_window_destroyed = false;
+    assert_eq!(
+        decide_recovery(recovery),
+        GateDecision::Blocked(GateBlocker::CleanupUnverified)
     );
 }
