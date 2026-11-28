@@ -38,6 +38,66 @@ Assert-Blocked '-RunLocal or -RunRdpDiagnostic' { & $controller -ProbePath 'fixt
 Assert-Blocked '-RunLocal or -RunRdpDiagnostic' { & $controller -RunRdpDiagnostic:$false -ProbePath 'fixture.exe' }
 $count += 4
 
+$inventorySet = $sets | Where-Object Name -eq 'Inventory'
+$inventorySwitch = $inventorySet.Parameters | Where-Object Name -eq 'InventoryBlockers'
+if (-not $inventorySwitch.IsMandatory -or
+    @($inventorySet.Parameters | Where-Object { $_.Name -in 'RunLocal', 'RunRdpDiagnostic', 'ProbePath', 'EvidenceRoot', 'SelfTest' }).Count -ne 0) {
+    throw 'The inventory must have a separate, required opt-in switch and no render or evidence arguments.'
+}
+Assert-Blocked '-RunLocal or -RunRdpDiagnostic' { & $controller -InventoryBlockers:$false }
+try {
+    & $controller -InventoryBlockers -RunLocal -ProbePath 'fixture.exe'
+    throw 'Conflicting inventory and render switches were accepted.'
+} catch {
+    if ($_.FullyQualifiedErrorId -notlike 'AmbiguousParameterSet*') { throw }
+}
+$count += 3
+
+# Round-trip the inventory output through the same JSON serializer as the controller.
+$inventory = [YuauyDesktopEvidence+BlockerInventory]::new()
+$inventory.TopLevelCount = 5
+$inventory.EligibleMonitors = 1
+$blocker = [YuauyDesktopEvidence+Blocker]::new()
+$blocker.Hwnd = '0x1234'
+$blocker.Pid = 10972
+$blocker.ProcessBasename = 'fixture-overlay'
+$blocker.Class = 'Fixture"Class'
+$blocker.Bounds = [YuauyDesktopEvidence+Rect]::new(-32, 0, 1024, 768)
+$blocker.Visible = $true
+$blocker.CloakHResult = -1
+$inventory.TopLevel.Add($blocker)
+$json = ConvertTo-Json -InputObject $inventory -Depth 5
+$report = ConvertFrom-Json -InputObject $json
+if ($report.Result -cne 'NO_FIT' -or $null -ne $report.Roi -or
+    $report.OmittedCount -ne 4 -or $report.EligibleMonitors -ne 1 -or
+    $report.TopLevel[0].Bounds.Left -ne -32 -or $report.TopLevel[0].Class -cne 'Fixture"Class' -or
+    $report.TopLevel[0].CloakHResult -ne -1 -or $null -ne $report.TopLevel[0].CloakFlags -or
+    $null -ne $report.TopLevel[0].ExtendedStyle -or
+    $report.TopLevel[0].LayeredAlphaStatus -cne 'unknown_style' -or $json -match '"Title"') {
+    throw 'No-fit inventory lost blocker geometry, bounded counts, or unknown metadata.'
+}
+$count++
+
+$blocker.ExtendedStyle = 0
+if ($blocker.LayeredAlphaStatus -cne 'not_layered') { throw 'Known zero extended style was lost.' }
+$blocker.ExtendedStyle = 0x80000
+$blocker.RecordLayeredAttributes($false, 2, 0)
+if ($blocker.LayeredAlphaStatus -cne 'query_failed' -or $null -ne $blocker.GlobalAlpha -or
+    $null -ne $blocker.LayeredFlags) { throw 'Failed alpha query was treated as a known value.' }
+$blocker.RecordLayeredAttributes($true, 1, 0)
+if ($blocker.LayeredAlphaStatus -cne 'no_global_alpha' -or $null -ne $blocker.GlobalAlpha -or
+    $blocker.LayeredFlags -ne 1) { throw 'Color-key-only flags were treated as global alpha.' }
+$blocker.RecordLayeredAttributes($true, 2, 0)
+$blocker.CloakHResult = 0
+$blocker.CloakFlags = 0
+$inventory.Roi = [YuauyDesktopEvidence+Rect]::new(0, 0, 220, 190)
+$report = ConvertFrom-Json -InputObject (ConvertTo-Json -InputObject $inventory -Depth 5)
+if ($report.Result -cne 'ROI_FIT' -or $report.Roi.Right -ne 220 -or
+    $report.TopLevel[0].LayeredAlphaStatus -cne 'known' -or $null -eq $report.TopLevel[0].GlobalAlpha -or
+    $report.TopLevel[0].GlobalAlpha -ne 0 -or $null -eq $report.TopLevel[0].CloakFlags -or
+    $report.TopLevel[0].CloakFlags -ne 0) { throw 'Known zero alpha or cloak flags were lost.' }
+$count += 4
+
 [YuauyDesktopEvidence]::ValidateConsoleSession(2, 2)
 Assert-Blocked 'active console' { [YuauyDesktopEvidence]::ValidateConsoleSession(1, 2) }
 Assert-Blocked 'active console' { [YuauyDesktopEvidence]::ValidateConsoleSession(2, [uint32]::MaxValue) }

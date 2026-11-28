@@ -6,6 +6,7 @@ param(
     [Parameter(ParameterSetName = 'Rdp')][string] $ProbePath,
     [Parameter(ParameterSetName = 'Local')]
     [Parameter(ParameterSetName = 'Rdp')][string] $EvidenceRoot,
+    [Parameter(Mandatory, ParameterSetName = 'Inventory')][switch] $InventoryBlockers,
     [Parameter(Mandatory, ParameterSetName = 'SelfTest')][switch] $SelfTest
 )
 
@@ -60,12 +61,25 @@ if ($env:OS -ne 'Windows_NT' -or $PSVersionTable.PSEdition -ne 'Desktop') {
     throw 'Use Windows PowerShell 5.1 (powershell.exe).'
 }
 $rdp = $PSCmdlet.ParameterSetName -eq 'Rdp' -and $RunRdpDiagnostic.IsPresent
-if (-not $SelfTest -and ((-not $RunLocal -and -not $rdp) -or -not $ProbePath)) {
-    throw 'Pass -RunLocal or -RunRdpDiagnostic with -ProbePath for an already-built local probe, or pass -SelfTest.'
+if (-not $SelfTest -and -not $InventoryBlockers -and ((-not $RunLocal -and -not $rdp) -or -not $ProbePath)) {
+    throw 'Pass -RunLocal or -RunRdpDiagnostic with -ProbePath for an already-built local probe, or pass -InventoryBlockers or -SelfTest.'
 }
 Add-Type -AssemblyName System.Drawing
 if (-not ('YuauyDesktopEvidence' -as [type])) {
     Add-Type -Path (Join-Path $PSScriptRoot 'desktop-dcomp-evidence.cs') -ReferencedAssemblies System.Drawing, System
+}
+
+if ($InventoryBlockers) {
+    try {
+        $inventory = [YuauyDesktopEvidence]::InventoryBlockers()
+        ConvertTo-Json -InputObject $inventory -Depth 5
+    } catch {
+        $reason = $_.Exception.GetBaseException().Message
+        ConvertTo-Json -InputObject ([ordered]@{ Result = 'BLOCKED'; Reason = $reason })
+        exit 2
+    }
+    if ($inventory.Result -eq 'NO_FIT') { exit 2 }
+    return
 }
 
 if (-not $PSBoundParameters.ContainsKey('EvidenceRoot')) {

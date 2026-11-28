@@ -82,6 +82,8 @@ public static class YuauyDesktopEvidence
     const int Width = 220;
     const int Height = 190;
     const int BlockerGuardPixels = 32;
+    const int DwmwaCloaked = 14;
+    const uint WsExLayered = 0x00080000;
     const int MarkerRgb = 0xF208BF;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -183,6 +185,45 @@ public static class YuauyDesktopEvidence
         public int Total, BaselineMarker, ExactMarker, NewMarker, Changed, OtherChanged;
     }
 
+    public sealed class Blocker
+    {
+        public string Hwnd, ProcessBasename, Class;
+        public uint? Pid, CloakFlags, ExtendedStyle, LayeredFlags;
+        public Rect Bounds;
+        public bool Visible;
+        public int CloakHResult;
+        public byte? GlobalAlpha;
+
+        public string LayeredAlphaStatus
+        {
+            get
+            {
+                if (!ExtendedStyle.HasValue) return "unknown_style";
+                if ((ExtendedStyle.Value & WsExLayered) == 0) return "not_layered";
+                if (!LayeredFlags.HasValue) return "query_failed";
+                return GlobalAlpha.HasValue ? "known" : "no_global_alpha";
+            }
+        }
+
+        public void RecordLayeredAttributes(bool succeeded, uint flags, byte alpha)
+        {
+            const uint LwaAlpha = 2;
+            LayeredFlags = succeeded ? (uint?)flags : null;
+            GlobalAlpha = succeeded && (flags & LwaAlpha) != 0 ? (byte?)alpha : null;
+        }
+    }
+
+    public sealed class BlockerInventory
+    {
+        internal const int ReportLimit = 64;
+        public int TopLevelCount, ProgmanChildCount, EligibleMonitors;
+        public Rect? Roi;
+        public readonly List<Blocker> TopLevel = new List<Blocker>();
+        public readonly List<Blocker> ProgmanChildren = new List<Blocker>();
+        public int OmittedCount { get { return TopLevelCount + ProgmanChildCount - TopLevel.Count - ProgmanChildren.Count; } }
+        public string Result { get { return Roi.HasValue ? "ROI_FIT" : "NO_FIT"; } }
+    }
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -194,6 +235,13 @@ public static class YuauyDesktopEvidence
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    static extern int GetClassNameW(IntPtr window, StringBuilder name, int capacity);
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    static extern uint GetWindowLongW(IntPtr window, int index);
+    [DllImport("kernel32.dll")] static extern void SetLastError(uint code);
+    [DllImport("user32.dll")]
+    static extern bool GetLayeredWindowAttributes(IntPtr window, IntPtr colorKey, out byte alpha, out uint flags);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
     [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr window, ref Point point);
@@ -399,13 +447,24 @@ public static class YuauyDesktopEvidence
 
     public static Rect SelectRoi(Rect client, Rect worker, Rect[] monitors, Rect[] topLevel, Rect[] children)
     {
+        int eligible;
+        Rect? best = FindRoi(client, worker, monitors, topLevel, children, out eligible);
+        if (!best.HasValue)
+            throw new InvalidOperationException(String.Format(
+                "No unobstructed {0}x{1} ROI across {2} monitor intersections of sufficient size ({3} top-level, {4} Progman child blockers).",
+                Width, Height, eligible, topLevel.Length, children.Length));
+        return best.Value;
+    }
+
+    static Rect? FindRoi(Rect client, Rect worker, Rect[] monitors, Rect[] topLevel, Rect[] children, out int eligible)
+    {
         var blockers = new List<Rect>(topLevel.Length + children.Length);
         foreach (Rect blocker in topLevel) blockers.Add(blocker.WithBlockerGuard());
         foreach (Rect blocker in children) blockers.Add(blocker.WithBlockerGuard());
         blockers.Sort((a, b) => a.Left.CompareTo(b.Left));
         Rect host = client.Intersect(worker);
         Rect? best = null;
-        int eligible = 0;
+        eligible = 0;
         int remainingChecks = 4000000;
         foreach (Rect monitor in monitors)
         {
@@ -442,11 +501,7 @@ public static class YuauyDesktopEvidence
                 break;
             }
         }
-        if (!best.HasValue)
-            throw new InvalidOperationException(String.Format(
-                "No unobstructed {0}x{1} ROI across {2} monitor intersections of sufficient size ({3} top-level, {4} Progman child blockers).",
-                Width, Height, eligible, topLevel.Length, children.Length));
-        return best.Value;
+        return best;
     }
 
     public static bool ProbeVisible()
@@ -463,17 +518,29 @@ public static class YuauyDesktopEvidence
 
     public static Observation Observe(int probePid, bool rdp, Observation pinned)
     {
+        return Observe(probePid, rdp, pinned, null);
+    }
+
+    public static BlockerInventory InventoryBlockers()
+    {
+        var inventory = new BlockerInventory();
+        Observe(0, false, null, inventory);
+        return inventory;
+    }
+
+    static Observation Observe(int probePid, bool rdp, Observation pinned, BlockerInventory inventory)
+    {
         // Physical coordinates for this thread only, restored on every path.
         IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4)); // PER_MONITOR_AWARE_V2
         Require(previous != IntPtr.Zero, "Physical DPI context unavailable.");
-        try { return ObservePhysical(probePid, rdp, pinned); }
+        try { return ObservePhysical(probePid, rdp, pinned, inventory); }
         finally
         {
             Require(SetThreadDpiAwarenessContext(previous) != IntPtr.Zero, "DPI context restore failed.");
         }
     }
 
-    static Observation ObservePhysical(int probePid, bool rdp, Observation pinned)
+    static Observation ObservePhysical(int probePid, bool rdp, Observation pinned, BlockerInventory inventory)
     {
         uint caller = ProcessSession(GetCurrentProcessId());
         RdpSession session = null;
@@ -519,10 +586,19 @@ public static class YuauyDesktopEvidence
             Require(screenWorker.Contains(roi), "Pinned ROI exceeds the WorkerW bounds.");
         }
         List<Rect> topLevel, children;
-        ReadBlockers(progman, defview, workerw, probe, roi, out topLevel, out children);
+        ReadBlockers(progman, defview, workerw, probe, roi, inventory, out topLevel, out children);
         Rect[] topLevelBounds = topLevel.ToArray();
         Rect[] childBounds = children.ToArray();
-        if (pinned == null)
+        if (inventory != null)
+        {
+            inventory.TopLevelCount = topLevelBounds.Length;
+            inventory.ProgmanChildCount = childBounds.Length;
+            inventory.Roi = FindRoi(screenClient, screenWorker, MonitorBounds(),
+                topLevelBounds, childBounds, out inventory.EligibleMonitors);
+            if (!inventory.Roi.HasValue) return null;
+            roi = inventory.Roi.Value;
+        }
+        else if (pinned == null)
             roi = SelectRoi(screenClient, screenWorker, MonitorBounds(), topLevelBounds, childBounds);
         CheckOcclusion(roi, topLevelBounds, childBounds);
         Point position = ClientPosition(progman, roi, client);
@@ -550,7 +626,7 @@ public static class YuauyDesktopEvidence
     }
 
     static void ReadBlockers(IntPtr progman, IntPtr defview, IntPtr workerw, IntPtr probe, Rect region,
-        out List<Rect> topLevel, out List<Rect> children)
+        BlockerInventory inventory, out List<Rect> topLevel, out List<Rect> children)
     {
         // Include nearby blockers whose guard bands reach the search area or pinned ROI.
         // Store the original bounds so selection and occlusion checks apply the same margin once.
@@ -565,9 +641,13 @@ public static class YuauyDesktopEvidence
                 if (bounds.WithBlockerGuard().Overlaps(region))
                 {
                     uint cloaked;
-                    const int DwmwaCloaked = 14;
-                    if (DwmGetWindowAttribute(window, DwmwaCloaked, out cloaked, sizeof(uint)) != 0 || cloaked == 0)
+                    int status = DwmGetWindowAttribute(window, DwmwaCloaked, out cloaked, sizeof(uint));
+                    if (status != 0 || cloaked == 0)
+                    {
                         topLevel.Add(bounds);
+                        if (inventory != null && inventory.TopLevel.Count < BlockerInventory.ReportLimit)
+                            inventory.TopLevel.Add(ReadBlocker(window, bounds, status, cloaked));
+                    }
                 }
             }
             window = GetWindow(window, NextWindow);
@@ -588,12 +668,68 @@ public static class YuauyDesktopEvidence
             else if (IsWindowVisible(window))
             {
                 Rect bounds = Bounds(window);
-                if (bounds.WithBlockerGuard().Overlaps(region)) children.Add(bounds);
+                if (bounds.WithBlockerGuard().Overlaps(region))
+                {
+                    children.Add(bounds);
+                    if (inventory != null && inventory.TopLevel.Count + inventory.ProgmanChildren.Count < BlockerInventory.ReportLimit)
+                    {
+                        uint cloaked;
+                        int status = DwmGetWindowAttribute(window, DwmwaCloaked, out cloaked, sizeof(uint));
+                        inventory.ProgmanChildren.Add(ReadBlocker(window, bounds, status, cloaked));
+                    }
+                }
             }
             window = GetWindow(window, NextWindow);
         }
         Require(window == workerw && sawDefView && (probe == IntPtr.Zero || sawProbe),
             "Could not verify DefView / probe / WorkerW sibling order.");
+    }
+
+    static Blocker ReadBlocker(IntPtr window, Rect bounds, int cloakStatus, uint cloakFlags)
+    {
+        var blocker = new Blocker {
+            Hwnd = String.Format("0x{0:X}", window.ToInt64()), Bounds = bounds, Visible = true,
+            CloakHResult = cloakStatus, CloakFlags = cloakStatus == 0 ? (uint?)cloakFlags : null
+        };
+        uint pid;
+        if (GetWindowThreadProcessId(window, out pid) != 0 && pid != 0)
+        {
+            blocker.Pid = pid;
+            blocker.ProcessBasename = ReadProcessBasename(pid);
+        }
+
+        var cls = new StringBuilder(256);
+        if (GetClassNameW(window, cls, cls.Capacity) != 0) blocker.Class = cls.ToString();
+        const int GwlExStyle = -20;
+        // .NET Framework does not clear the native last error before this call.
+        SetLastError(0);
+        uint style = GetWindowLongW(window, GwlExStyle);
+        if (style == 0 && Marshal.GetLastWin32Error() != 0) return blocker;
+        blocker.ExtendedStyle = style;
+        if ((style & WsExLayered) != 0)
+        {
+            byte alpha;
+            uint flags;
+            bool succeeded = GetLayeredWindowAttributes(window, IntPtr.Zero, out alpha, out flags);
+            blocker.RecordLayeredAttributes(succeeded, flags, alpha);
+        }
+        return blocker;
+    }
+
+    static string ReadProcessBasename(uint pid)
+    {
+        if (pid > int.MaxValue) return null;
+        try
+        {
+            using (Process process = Process.GetProcessById((int)pid))
+            {
+                string name = process.ProcessName;
+                return name.Length <= 256 ? name : name.Substring(0, 256);
+            }
+        }
+        catch (ArgumentException) { return null; }
+        catch (InvalidOperationException) { return null; }
+        catch (System.ComponentModel.Win32Exception) { return null; }
     }
 
     public static void CheckOcclusion(Rect roi, Rect[] topLevel, Rect[] children)
