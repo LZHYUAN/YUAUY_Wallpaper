@@ -1,0 +1,260 @@
+[CmdletBinding(DefaultParameterSetName = 'Local')]
+param(
+    [Parameter(ParameterSetName = 'Local')][switch] $RunLocal,
+    [Parameter(ParameterSetName = 'Local')][string] $ProbePath,
+    [Parameter(ParameterSetName = 'Local')][string] $EvidenceRoot = (Join-Path $PSScriptRoot '..\target\private-evidence'),
+    [Parameter(Mandatory, ParameterSetName = 'SelfTest')][switch] $SelfTest
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$durationMs = 3000
+
+function Assert-ExistingWorkerW($ExitCode, $Lines) {
+    if ($ExitCode -ne 0 -or @(@($Lines) -cmatch '^INSPECT_ONLY .*\battach_eligible=true .*\bworkerw_eligible=true composition=NOT_RUN\b').Count -ne 1) {
+        throw 'Read-only inspection did not verify an existing eligible WorkerW.'
+    }
+}
+
+function Assert-ProbeCleanup($ExitCode, $Stdout, $Stderr) {
+    $cleanup = @(@($Stdout) -cmatch '^CLEANUP .*\bplacement=below_defview frames=[1-9][0-9]* .*\bchild_destroyed=true\b')
+    $summary = @(@($Stdout) -cmatch "^API_SUBMISSIONS_ONLY .*\bplacement=below_defview .*\bpresent_s_ok=[1-9][0-9]* .*\bduration_ms=$durationMs sibling_order_verified=true require_existing_workerw=true parent=Progman child_destroyed=true\b")
+    $hostReadback = @(@($Stdout) -cmatch '^READ_ONLY_WORKERW .*\bworkerw_eligible=true\b')
+    if ($ExitCode -ne 0 -or $cleanup.Count -ne 1 -or $summary.Count -ne 1 -or
+        $hostReadback.Count -ne 1 -or @($Stderr).Count -ne 0) {
+        throw 'Probe exit, successful Present, WorkerW, or owned-window cleanup could not be verified.'
+    }
+}
+
+function Assert-LiveSample($Sample) {
+    if ($Sample.LiveBefore -ne $true -or $Sample.LiveAfter -ne $true) {
+        throw 'The probe process was not live throughout the capture.'
+    }
+    if ($null -eq $Sample.Pixels -or $Sample.Pixels.Total -le 0 -or
+        $Sample.Pixels.NewMarker * 10 -lt $Sample.Pixels.Total) {
+        throw 'New exact-marker coverage is below 10% of the ROI.'
+    }
+    if ($Sample.Pixels.OtherChanged -ne 0) {
+        throw 'The live ROI is ambiguous because some changes do not match the marker.'
+    }
+}
+
+function Assert-VisualEvidence($During, $After) {
+    if (@($During).Count -ne 2) { throw 'Exactly two live samples are required.' }
+    if ($During[0].Phase -ne 'during' -or $During[1].Phase -ne 'during' -or
+        $During[0].EndMs -le $During[0].StartMs -or $During[1].EndMs -le $During[1].StartMs -or
+        $During[1].StartMs - $During[0].EndMs -lt 200) {
+        throw 'The live captures lack independent, ordered timing.'
+    }
+    foreach ($sample in $During) { Assert-LiveSample $sample }
+    if ($After.Phase -ne 'after' -or $After.LiveBefore -ne $false -or $After.LiveAfter -ne $false -or
+        $null -eq $After.Pixels -or $After.Pixels.Changed -ne 0) {
+        throw 'The post-exit ROI did not verify a return to the baseline.'
+    }
+}
+
+if ($env:OS -ne 'Windows_NT' -or $PSVersionTable.PSEdition -ne 'Desktop') {
+    throw 'Use Windows PowerShell 5.1 (powershell.exe).'
+}
+if (-not $SelfTest -and (-not $RunLocal -or -not $ProbePath)) {
+    throw 'Pass -RunLocal and -ProbePath with an already-built local probe, or pass -SelfTest.'
+}
+Add-Type -AssemblyName System.Drawing
+if (-not ('YuauyDesktopEvidence' -as [type])) {
+    Add-Type -Path (Join-Path $PSScriptRoot 'desktop-dcomp-evidence.cs') -ReferencedAssemblies System.Drawing
+}
+if ($SelfTest) {
+    & (Join-Path $PSScriptRoot 'desktop-dcomp-evidence.tests.ps1')
+    return
+}
+
+function Get-LocalPath([string] $Path) {
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    if ($full -notmatch '^[A-Za-z]:\\' -or [IO.DriveInfo]::new($full.Substring(0, 3)).DriveType -ne 'Fixed') {
+        throw 'Probe and evidence paths must be on a local fixed drive.'
+    }
+    # Check parent entries first so a junction cannot redirect a later lookup.
+    $current = $full.Substring(0, 3)
+    foreach ($part in ($full.Substring(3) -split '\\')) {
+        if (-not $part) { continue }
+        $current = Join-Path $current $part
+        if (Test-Path -LiteralPath $current) {
+            if ((Get-Item -LiteralPath $current -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw 'Probe and evidence paths must not traverse reparse points.'
+            }
+        }
+    }
+    return $full
+}
+
+function Start-Probe([string] $Stage, [string] $Arguments) {
+    Start-Process -FilePath $exe -ArgumentList $Arguments -WorkingDirectory $runDirectory -WindowStyle Hidden -PassThru `
+        -RedirectStandardOutput (Join-Path $runDirectory "$Stage.stdout.txt") `
+        -RedirectStandardError (Join-Path $runDirectory "$Stage.stderr.txt")
+}
+
+function Complete-Probe($Process, $DeadlineMs, $State) {
+    try {
+        $remaining = [Math]::Max(0, $DeadlineMs - $clock.ElapsedMilliseconds)
+        if (-not $Process.WaitForExit([int]$remaining)) {
+            $State.TimedOut = $true
+            if (-not $Process.HasExited) {
+                try { $Process.Kill() } catch { if (-not $Process.HasExited) { throw } }
+            }
+            if (-not $Process.WaitForExit(2000)) { throw 'Timed-out probe process is still running.' }
+            throw 'Probe timed out. Normal cleanup is unverified.'
+        }
+    } finally {
+        $State.Exited = $Process.HasExited
+        $State.ExitObservedUtc = [DateTime]::UtcNow.ToString('o')
+        if ($State.Exited) { $State.ExitCode = $Process.ExitCode }
+    }
+}
+
+function Assert-SameDesktop($Observation) {
+    if ($Observation.Topology -cne $desktop.Topology -or $Observation.X -ne $desktop.X -or $Observation.Y -ne $desktop.Y) {
+        throw 'Explorer, host bounds, or screen coordinates changed.'
+    }
+}
+
+function Save-Sample([string] $Name, [string] $Phase, [bool] $ExpectLive) {
+    $pidToCheck = if ($ExpectLive) { $probe.Id } else { 0 }
+    $before = [YuauyDesktopEvidence]::Observe($pidToCheck)
+    Assert-SameDesktop $before
+    $liveBefore = $null -ne $probe -and -not $probe.HasExited
+    if ($liveBefore -ne $ExpectLive) { throw "Unexpected probe process state before $Name." }
+    $utcStart = [DateTime]::UtcNow.ToString('o')
+    $start = $clock.Elapsed.TotalMilliseconds
+    $image = [YuauyDesktopEvidence]::Capture($before)
+    $keep = $false
+    try {
+        $end = $clock.Elapsed.TotalMilliseconds
+        $utcEnd = [DateTime]::UtcNow.ToString('o')
+        $after = [YuauyDesktopEvidence]::Observe($pidToCheck)
+        $liveAfter = $null -ne $probe -and -not $probe.HasExited
+        Assert-SameDesktop $after
+        if ($liveAfter -ne $ExpectLive -or $before.ProbeWindow -ne $after.ProbeWindow) {
+            throw "Probe process or window changed during $Name."
+        }
+
+        $reference = if ($null -eq $baseline) { $image } else { $baseline }
+        $pixels = [YuauyDesktopEvidence]::Measure($reference, $image)
+        $fileName = "$Name.png"
+        $file = Join-Path $runDirectory $fileName
+        $image.Save($file, [Drawing.Imaging.ImageFormat]::Png)
+        $entry = [ordered]@{
+            Phase = $Phase; File = $fileName; Sha256 = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+            StartUtc = $utcStart; EndUtc = $utcEnd; StartMs = $start; EndMs = $end
+            LiveBefore = $liveBefore; LiveAfter = $liveAfter; Window = $before.ProbeWindow
+            Pixels = $pixels; NewMarkerFraction = $pixels.NewMarker / $pixels.Total
+        }
+        $report.Samples += $entry
+        if ($null -eq $baseline) {
+            $keep = $true
+            return ,$image
+        }
+        return $entry
+    } finally {
+        if (-not $keep) { $image.Dispose() }
+    }
+}
+
+$exe = Get-LocalPath $ProbePath
+if ([IO.Path]::GetFileName($exe) -ine 'probe_desktop_dcomp.exe' -or -not [IO.File]::Exists($exe)) {
+    throw 'Select the already-built probe_desktop_dcomp.exe.'
+}
+$root = Get-LocalPath $EvidenceRoot
+$runDirectory = Join-Path $root ("dcomp-" + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '-' + [Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($runDirectory)
+$report = [ordered]@{
+    SchemaVersion = 1; Result = 'BLOCKED'; Reasons = @(); IconsPreserved = $null
+    HostAcceptance = 'BLOCKED'; StartedUtc = [DateTime]::UtcNow.ToString('o')
+    WindowsBuild = $null
+    ProbePath = $exe; ProbeSha256 = $null; DurationMs = $durationMs
+    MarkerRgb = '#F208BF'; MinimumNewMarkerFraction = 0.10
+    Desktop = $null; Inspection = $null; Probe = $null; Samples = @()
+    OwnedWindowAbsentAfterExit = $null; ProbeCleanupConfirmed = $false; FinishedUtc = $null
+}
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$probe = $null
+$baseline = $null
+$liveWindows = @()
+try {
+    $version = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $report.WindowsBuild = "$($version.CurrentBuildNumber).$($version.UBR)"
+    $report.ProbeSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    $report.Inspection = @{ Pid = $null; TimedOut = $false; Exited = $false; ExitCode = $null; ExitObservedUtc = $null }
+    $inspectDeadline = $clock.ElapsedMilliseconds + 5000
+    $inspection = Start-Probe 'inspect' '--inspect'
+    try {
+        $report.Inspection.Pid = $inspection.Id
+        Complete-Probe $inspection $inspectDeadline $report.Inspection
+    } finally { $inspection.Dispose() }
+    Assert-ExistingWorkerW $report.Inspection.ExitCode (Get-Content -LiteralPath (Join-Path $runDirectory 'inspect.stdout.txt'))
+
+    $desktop = [YuauyDesktopEvidence]::Observe(0)
+    $report.Desktop = $desktop
+    $baseline = Save-Sample 'before-1' 'before' $false
+    Start-Sleep -Milliseconds 250
+    $control = Save-Sample 'before-2' 'before' $false
+    if ($control.Pixels.Changed -ne 0) { throw 'ROI baseline is unstable.' }
+
+    $report.Probe = @{ Pid = $null; LaunchRequestedUtc = [DateTime]::UtcNow.ToString('o'); TimedOut = $false; Exited = $false; ExitCode = $null; ExitObservedUtc = $null }
+    $launchMs = $clock.ElapsedMilliseconds
+    $probeDeadline = $launchMs + 8000
+    $probe = Start-Probe 'probe' "--attach-modern --duration-ms $durationMs --require-existing-workerw"
+    $report.Probe.Pid = $probe.Id
+    $visible = $false
+    while (-not $probe.HasExited -and $clock.ElapsedMilliseconds -lt $launchMs + 5000) {
+        $visible = [YuauyDesktopEvidence]::ProbeVisible()
+        if ($visible) { break }
+        Start-Sleep -Milliseconds 50
+    }
+    if (-not $visible) { throw 'The probe child never became visible within the startup window.' }
+    Start-Sleep -Milliseconds 200
+
+    $first = Save-Sample 'during-1' 'during' $true
+    $liveWindows += $first.Window
+    Start-Sleep -Milliseconds 250
+    $second = Save-Sample 'during-2' 'during' $true
+    $liveWindows += $second.Window
+    if ($second.Window -ne $first.Window) { throw 'The owned probe HWND changed between live samples.' }
+} catch {
+    $report.Reasons += $_.Exception.Message
+} finally {
+    if ($null -ne $probe) {
+        try {
+            Complete-Probe $probe $probeDeadline $report.Probe
+            $stdout = @(Get-Content -LiteralPath (Join-Path $runDirectory 'probe.stdout.txt'))
+            $stderr = @(Get-Content -LiteralPath (Join-Path $runDirectory 'probe.stderr.txt'))
+            Assert-ProbeCleanup $report.Probe.ExitCode $stdout $stderr
+            $report.ProbeCleanupConfirmed = $true
+
+            # Verify named child absence even if no live frame could be scored.
+            Assert-SameDesktop ([YuauyDesktopEvidence]::Observe(0))
+            $report.OwnedWindowAbsentAfterExit = $true
+            foreach ($window in $liveWindows) {
+                if ([YuauyDesktopEvidence]::IsWindow([IntPtr]::new([long]$window))) {
+                    $report.OwnedWindowAbsentAfterExit = $false
+                    throw 'A captured probe HWND remains after exit.'
+                }
+            }
+            Start-Sleep -Milliseconds 250
+            $after = Save-Sample 'after' 'after' $false
+            Assert-VisualEvidence @($report.Samples | Where-Object { $_.Phase -eq 'during' }) $after
+            if ($report.Reasons.Count -eq 0) { $report.Result = 'ROI_MARKER_OBSERVED' }
+        } catch {
+            $report.Reasons += $_.Exception.Message
+        } finally { $probe.Dispose() }
+    }
+    if ($null -ne $baseline) { $baseline.Dispose() }
+    $report.FinishedUtc = [DateTime]::UtcNow.ToString('o')
+    $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $runDirectory 'evidence.json') -Encoding UTF8
+}
+
+Write-Output "Evidence directory $runDirectory"
+Write-Output "$($report.Result) host_acceptance=$($report.HostAcceptance) icons=UNVERIFIED"
+if ($report.Result -eq 'BLOCKED') {
+    foreach ($reason in $report.Reasons) { Write-Output $reason }
+    exit 2
+}

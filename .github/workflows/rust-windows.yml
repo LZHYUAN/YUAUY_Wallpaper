@@ -138,6 +138,10 @@ jobs:
             rust/scripts/foundation-inventory.ps1
       - name: Deterministic tests (no desktop or hardware side effects)
         run: cargo test --locked --target x86_64-pc-windows-msvc
+      - name: Desktop visual evidence synthetic fixtures (no desktop access)
+        run: |
+          powershell.exe -NoProfile -NonInteractive -File .\scripts\desktop-dcomp-evidence.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { throw 'DirectComposition evidence fixtures failed.' }
       - name: Record separate Windows acceptance gates
         run: |
           @'
