@@ -1,8 +1,11 @@
 [CmdletBinding(DefaultParameterSetName = 'Local')]
 param(
     [Parameter(ParameterSetName = 'Local')][switch] $RunLocal,
-    [Parameter(ParameterSetName = 'Local')][string] $ProbePath,
-    [Parameter(ParameterSetName = 'Local')][string] $EvidenceRoot,
+    [Parameter(Mandatory, ParameterSetName = 'Rdp')][switch] $RunRdpDiagnostic,
+    [Parameter(ParameterSetName = 'Local')]
+    [Parameter(ParameterSetName = 'Rdp')][string] $ProbePath,
+    [Parameter(ParameterSetName = 'Local')]
+    [Parameter(ParameterSetName = 'Rdp')][string] $EvidenceRoot,
     [Parameter(Mandatory, ParameterSetName = 'SelfTest')][switch] $SelfTest
 )
 
@@ -56,8 +59,9 @@ function Assert-VisualEvidence($During, $After) {
 if ($env:OS -ne 'Windows_NT' -or $PSVersionTable.PSEdition -ne 'Desktop') {
     throw 'Use Windows PowerShell 5.1 (powershell.exe).'
 }
-if (-not $SelfTest -and (-not $RunLocal -or -not $ProbePath)) {
-    throw 'Pass -RunLocal and -ProbePath with an already-built local probe, or pass -SelfTest.'
+$rdp = $PSCmdlet.ParameterSetName -eq 'Rdp' -and $RunRdpDiagnostic.IsPresent
+if (-not $SelfTest -and ((-not $RunLocal -and -not $rdp) -or -not $ProbePath)) {
+    throw 'Pass -RunLocal or -RunRdpDiagnostic with -ProbePath for an already-built local probe, or pass -SelfTest.'
 }
 Add-Type -AssemblyName System.Drawing
 if (-not ('YuauyDesktopEvidence' -as [type])) {
@@ -112,16 +116,17 @@ function Complete-Probe($Run, $Clock, $DeadlineMs, $State) {
     }
 }
 
-function Assert-SameDesktop($Observation) {
-    if ($Observation.Topology -cne $desktop.Topology -or $Observation.X -ne $desktop.X -or $Observation.Y -ne $desktop.Y) {
+function Assert-SameDesktop($Expected, $Observation) {
+    if ($Observation.Topology -cne $Expected.Topology -or $Observation.X -ne $Expected.X -or $Observation.Y -ne $Expected.Y) {
         throw 'Explorer, host bounds, or screen coordinates changed.'
     }
+    [YuauyDesktopEvidence]::AssertSameRdpSession($Expected.Session, $Observation.Session)
 }
 
 function Save-Sample([string] $Name, [string] $Phase, [bool] $ExpectLive) {
     $pidToCheck = if ($ExpectLive) { $probe.Id } else { 0 }
-    $before = [YuauyDesktopEvidence]::Observe($pidToCheck)
-    Assert-SameDesktop $before
+    $before = [YuauyDesktopEvidence]::Observe($pidToCheck, $rdp)
+    Assert-SameDesktop $desktop $before
     $liveBefore = $null -ne $probe -and -not $probe.HasExited
     if ($liveBefore -ne $ExpectLive) { throw "Unexpected probe process state before $Name." }
     $utcStart = [DateTime]::UtcNow.ToString('o')
@@ -131,9 +136,9 @@ function Save-Sample([string] $Name, [string] $Phase, [bool] $ExpectLive) {
     try {
         $end = $clock.Elapsed.TotalMilliseconds
         $utcEnd = [DateTime]::UtcNow.ToString('o')
-        $after = [YuauyDesktopEvidence]::Observe($pidToCheck)
+        $after = [YuauyDesktopEvidence]::Observe($pidToCheck, $rdp)
         $liveAfter = $null -ne $probe -and -not $probe.HasExited
-        Assert-SameDesktop $after
+        Assert-SameDesktop $desktop $after
         if ($liveAfter -ne $ExpectLive -or $before.ProbeWindow -ne $after.ProbeWindow) {
             throw "Probe process or window changed during $Name."
         }
@@ -149,6 +154,7 @@ function Save-Sample([string] $Name, [string] $Phase, [bool] $ExpectLive) {
             LiveBefore = $liveBefore; LiveAfter = $liveAfter; Window = $before.ProbeWindow
             Pixels = $pixels; NewMarkerFraction = $pixels.NewMarker / $pixels.Total
         }
+        if ($rdp) { $entry.Session = $before.Session }
         $report.Samples += $entry
         if ($null -eq $baseline) {
             $keep = $true
@@ -181,6 +187,7 @@ $report = [ordered]@{
     Desktop = $null; Inspection = $null; Probe = $null; Samples = @()
     OwnedWindowAbsentAfterExit = $null; ProbeCleanupConfirmed = $false; FinishedUtc = $null
 }
+if ($rdp) { $report.SessionMode = 'RDP_DIAGNOSTIC' }
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $attachment = $null
 $probe = $null
@@ -190,6 +197,10 @@ try {
     $version = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     $report.WindowsBuild = "$($version.CurrentBuildNumber).$($version.UBR)"
     $report.ProbeSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    if ($rdp) {
+        $desktop = [YuauyDesktopEvidence]::Observe(0, $rdp)
+        $report.Desktop = $desktop
+    }
     $report.Inspection = @{ Pid = $null; TimedOut = $false; Exited = $false; ExitCode = $null; ExitObservedUtc = $null }
     $inspectDeadline = $clock.ElapsedMilliseconds + 5000
     $inspection = Start-Probe $exe $runDirectory 'inspect' '--inspect'
@@ -199,12 +210,15 @@ try {
     } finally { $inspection.Dispose() }
     Assert-ExistingWorkerW $report.Inspection.ExitCode (Get-Content -LiteralPath (Join-Path $runDirectory 'inspect.stdout.txt'))
 
-    $desktop = [YuauyDesktopEvidence]::Observe(0)
-    $report.Desktop = $desktop
+    if (-not $rdp) {
+        $desktop = [YuauyDesktopEvidence]::Observe(0, $rdp)
+        $report.Desktop = $desktop | Select-Object Topology, ProbeWindow, X, Y, Width, Height
+    }
     $baseline = Save-Sample 'before-1' 'before' $false
     Start-Sleep -Milliseconds 250
     $control = Save-Sample 'before-2' 'before' $false
     if ($control.Pixels.Changed -ne 0) { throw 'ROI baseline is unstable.' }
+    if ($rdp) { Assert-SameDesktop $desktop ([YuauyDesktopEvidence]::Observe(0, $rdp)) }
 
     $report.Probe = @{ Pid = $null; LaunchRequestedUtc = [DateTime]::UtcNow.ToString('o'); TimedOut = $false; Exited = $false; ExitCode = $null; ExitObservedUtc = $null }
     $launchMs = $clock.ElapsedMilliseconds
@@ -239,7 +253,7 @@ try {
             $report.ProbeCleanupConfirmed = $true
 
             # Verify named child absence even if no live frame could be scored.
-            Assert-SameDesktop ([YuauyDesktopEvidence]::Observe(0))
+            Assert-SameDesktop $desktop ([YuauyDesktopEvidence]::Observe(0, $rdp))
             $report.OwnedWindowAbsentAfterExit = $true
             foreach ($window in $liveWindows) {
                 if ([YuauyDesktopEvidence]::IsWindow([IntPtr]::new([long]$window))) {
@@ -261,7 +275,8 @@ try {
 }
 
 Write-Output "Evidence directory $runDirectory"
-Write-Output "$($report.Result) host_acceptance=$($report.HostAcceptance) icons=UNVERIFIED"
+$modeLabel = if ($rdp) { ' session_mode=RDP_DIAGNOSTIC' } else { '' }
+Write-Output "$($report.Result) host_acceptance=$($report.HostAcceptance) icons=UNVERIFIED$modeLabel"
 if ($report.Result -eq 'BLOCKED') {
     foreach ($reason in $report.Reasons) { Write-Output $reason }
     exit 2

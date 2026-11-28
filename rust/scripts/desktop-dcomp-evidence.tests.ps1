@@ -10,6 +10,84 @@ function Assert-Blocked($Expected, [scriptblock] $Action) {
     throw "Expected a blocker containing '$Expected'."
 }
 
+function New-RdpSessionFixture {
+    $session = [YuauyDesktopEvidence+RdpSession]::new()
+    $session.CallerSessionId = 1
+    $session.ExplorerSessionId = 1
+    $session.ProbeSessionId = 1
+    $session.ConnectState = 0
+    $session.Protocol = 2
+    $session.LockState = 1
+    $session.LogonTime = 100
+    $session.ConnectTime = 200
+    return $session
+}
+
+$controller = Join-Path $PSScriptRoot 'desktop-dcomp-evidence.ps1'
+$sets = (Get-Command $controller).ParameterSets
+$defaultSet = $sets | Where-Object IsDefault
+if ($defaultSet.Name -ne 'Local' -or 'RunRdpDiagnostic' -in $defaultSet.Parameters.Name) {
+    throw 'The default controller path must be console-only.'
+}
+$rdpSet = $sets | Where-Object Name -eq 'Rdp'
+$rdpSwitch = $rdpSet.Parameters | Where-Object Name -eq 'RunRdpDiagnostic'
+if (-not $rdpSwitch.IsMandatory -or 'RunLocal' -in $rdpSet.Parameters.Name) {
+    throw 'The RDP diagnostic must have a separate, required opt-in switch.'
+}
+Assert-Blocked '-RunLocal or -RunRdpDiagnostic' { & $controller -ProbePath 'fixture.exe' }
+Assert-Blocked '-RunLocal or -RunRdpDiagnostic' { & $controller -RunRdpDiagnostic:$false -ProbePath 'fixture.exe' }
+$count += 4
+
+[YuauyDesktopEvidence]::ValidateConsoleSession(2, 2)
+Assert-Blocked 'active console' { [YuauyDesktopEvidence]::ValidateConsoleSession(1, 2) }
+Assert-Blocked 'active console' { [YuauyDesktopEvidence]::ValidateConsoleSession(2, [uint32]::MaxValue) }
+$count += 3
+
+$session = New-RdpSessionFixture
+[YuauyDesktopEvidence]::ValidateRdpSession($session, $true)
+$session.ProbeSessionId = $null
+[YuauyDesktopEvidence]::ValidateRdpSession($session, $false)
+Assert-Blocked 'session ID' { [YuauyDesktopEvidence]::ValidateRdpSession($session, $true) }
+$count += 3
+
+foreach ($case in @(
+    @{ Field = 'ExplorerSessionId'; Value = 2; Error = 'session ID' },
+    @{ Field = 'ProbeSessionId'; Value = 2; Error = 'session ID' },
+    @{ Field = 'CallerSessionId'; Value = 0; Error = 'session ID' },
+    @{ Field = 'ConnectState'; Value = 4; Error = 'WTSActive' },
+    @{ Field = 'Protocol'; Value = 0; Error = 'protocol 2' },
+    @{ Field = 'Protocol'; Value = 65535; Error = 'protocol 2' },
+    @{ Field = 'LockState'; Value = 0; Error = 'unlocked' },
+    @{ Field = 'LockState'; Value = -1; Error = 'unlocked' },
+    @{ Field = 'LogonTime'; Value = 0; Error = 'identity unavailable' }
+)) {
+    $session = New-RdpSessionFixture
+    $session.($case.Field) = $case.Value
+    Assert-Blocked $case.Error { [YuauyDesktopEvidence]::ValidateRdpSession($session, $true) }
+    $count++
+}
+
+$before = [YuauyDesktopEvidence+Observation]::new()
+$after = [YuauyDesktopEvidence+Observation]::new()
+$before.Topology = 'fixture desktop'
+$after.Topology = $before.Topology
+Assert-SameDesktop $before $after
+$before.Session = New-RdpSessionFixture
+$before.Session.ProbeSessionId = $null
+$after.Session = New-RdpSessionFixture
+Assert-SameDesktop $before $after
+$count += 2
+foreach ($field in @('LogonTime', 'ConnectTime', 'DisconnectTime')) {
+    $after.Session = New-RdpSessionFixture
+    $after.Session.$field += 1
+    Assert-Blocked 'identity changed' { Assert-SameDesktop $before $after }
+    $count++
+}
+$after.Session = New-RdpSessionFixture
+$after.Topology = 'changed fixture desktop'
+Assert-Blocked 'host bounds' { Assert-SameDesktop $before $after }
+$count++
+
 function New-FixtureBitmap([int] $MarkerPixels) {
     $bitmap = [Drawing.Bitmap]::new(10, 10)
     for ($i = 0; $i -lt 100; $i++) {

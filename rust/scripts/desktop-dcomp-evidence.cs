@@ -111,9 +111,42 @@ public static class YuauyDesktopEvidence
     [StructLayout(LayoutKind.Sequential)]
     struct MonitorInfo { public int Size; public Rect Monitor, Work; public uint Flags; }
 
+    enum WtsInfoClass { ConnectState = 8, ClientProtocolType = 16, SessionInfoEx = 25 }
+    const int WtsActive = 0;
+    const int WtsUnlocked = 1;
+    const ushort WtsRdp = 2;
+
+    // WTSINFOEXW and the sole member of its level union in the Windows SDK.
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 8)]
+    struct WtsInfoExLevel1
+    {
+        public uint SessionId;
+        public int State, Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 33)] public string SessionName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 21)] public string UserName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 18)] public string DomainName;
+        public long LogonTime, ConnectTime, DisconnectTime, LastInputTime, CurrentTime;
+        public uint IncomingBytes, OutgoingBytes, IncomingFrames, OutgoingFrames;
+        public uint IncomingCompressedBytes, OutgoingCompressedBytes;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    struct WtsInfoEx { public uint Level; public WtsInfoExLevel1 Data; }
+
+    public sealed class RdpSession
+    {
+        public uint CallerSessionId, ExplorerSessionId;
+        public uint? ProbeSessionId;
+        public int ConnectState, LockState;
+        public ushort Protocol;
+        public long LogonTime, ConnectTime, DisconnectTime;
+        internal string SessionName, UserName, DomainName;
+    }
+
     public sealed class Observation
     {
         public string Topology;
+        public RdpSession Session;
         public long ProbeWindow;
         public int X, Y, Width, Height;
     }
@@ -145,10 +178,15 @@ public static class YuauyDesktopEvidence
     static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
     [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint thread);
+    [DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
     [DllImport("kernel32.dll")] static extern bool ProcessIdToSessionId(uint process, out uint session);
     [DllImport("kernel32.dll")] static extern uint WTSGetActiveConsoleSessionId();
+    [DllImport("wtsapi32.dll", ExactSpelling = true, SetLastError = true)]
+    static extern bool WTSQuerySessionInformationW(IntPtr server, uint session, WtsInfoClass infoClass,
+        out IntPtr buffer, out uint bytes);
+    [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr buffer);
     [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder data, int size, out int needed);
@@ -186,30 +224,98 @@ public static class YuauyDesktopEvidence
         return child;
     }
 
-    static string DesktopName(IntPtr desktop)
+    static string UserObjectName(IntPtr handle)
     {
         var name = new StringBuilder(128);
         int needed;
         const int UoiName = 2;
-        Require(desktop != IntPtr.Zero &&
-            GetUserObjectInformation(desktop, UoiName, name, name.Capacity * 2, out needed),
-            "Desktop identity unavailable.");
+        Require(handle != IntPtr.Zero &&
+            GetUserObjectInformation(handle, UoiName, name, name.Capacity * 2, out needed),
+            "Window station or desktop identity unavailable.");
         return name.ToString();
     }
 
-    static void CheckInputDesktop()
+    static uint ProcessSession(uint pid)
     {
         uint session;
-        uint console = WTSGetActiveConsoleSessionId();
-        Require(ProcessIdToSessionId(GetCurrentProcessId(), out session) &&
-            console != UInt32.MaxValue && session == console, "The caller must be in the active console session.");
+        Require(ProcessIdToSessionId(pid, out session), "Process session ID unavailable.");
+        return session;
+    }
+
+    public static void ValidateConsoleSession(uint caller, uint console)
+    {
+        Require(console != UInt32.MaxValue && caller == console,
+            "The caller must be in the active console session.");
+    }
+
+    static T QuerySession<T>(uint session, WtsInfoClass infoClass, int size, Func<IntPtr, T> read)
+    {
+        IntPtr buffer;
+        uint bytes;
+        // A null server handle targets only the host on which this controller runs.
+        bool success = WTSQuerySessionInformationW(IntPtr.Zero, session, infoClass, out buffer, out bytes);
+        int error = Marshal.GetLastWin32Error();
+        try
+        {
+            Require(success, String.Format("WTS {0} query failed (Win32 {1}).", infoClass, error));
+            Require(buffer != IntPtr.Zero && bytes == (uint)size, "Unexpected WTS buffer for " + infoClass + ".");
+            return read(buffer);
+        }
+        finally { if (buffer != IntPtr.Zero) WTSFreeMemory(buffer); }
+    }
+
+    static RdpSession ReadRdpSession(uint caller)
+    {
+        Require(caller != 0 && caller != UInt32.MaxValue, "Invalid RDP caller session ID.");
+        int state = QuerySession(caller, WtsInfoClass.ConnectState, sizeof(int), p => Marshal.ReadInt32(p));
+        ushort protocol = QuerySession(caller, WtsInfoClass.ClientProtocolType, sizeof(ushort),
+            p => unchecked((ushort)Marshal.ReadInt16(p)));
+        var info = QuerySession(caller, WtsInfoClass.SessionInfoEx, Marshal.SizeOf(typeof(WtsInfoEx)),
+            p => (WtsInfoEx)Marshal.PtrToStructure(p, typeof(WtsInfoEx)));
+        Require(info.Level == 1 && info.Data.SessionId == caller && info.Data.State == state &&
+            !String.IsNullOrWhiteSpace(info.Data.UserName) && !String.IsNullOrWhiteSpace(info.Data.SessionName),
+            "WTS session identity is unavailable or inconsistent.");
+        return new RdpSession {
+            CallerSessionId = caller, ConnectState = state, Protocol = protocol, LockState = info.Data.Flags,
+            LogonTime = info.Data.LogonTime, ConnectTime = info.Data.ConnectTime, DisconnectTime = info.Data.DisconnectTime,
+            SessionName = info.Data.SessionName, UserName = info.Data.UserName, DomainName = info.Data.DomainName
+        };
+    }
+
+    public static void ValidateRdpSession(RdpSession session, bool expectProbe)
+    {
+        Require(session != null && session.CallerSessionId != 0 && session.CallerSessionId != UInt32.MaxValue &&
+            session.CallerSessionId == session.ExplorerSessionId &&
+            session.ProbeSessionId == (expectProbe ? (uint?)session.CallerSessionId : null),
+            "Caller, Explorer, and any live probe must share the same valid session ID.");
+        Require(session.ConnectState == WtsActive, "RDP session must be WTSActive.");
+        Require(session.Protocol == WtsRdp, "RDP requires WTS client protocol 2.");
+        Require(session.LockState == WtsUnlocked, "RDP session must be explicitly unlocked.");
+        Require(session.LogonTime > 0 && session.ConnectTime > 0 && session.DisconnectTime >= 0,
+            "RDP logon or connection identity unavailable.");
+    }
+
+    public static void AssertSameRdpSession(RdpSession expected, RdpSession actual)
+    {
+        if (expected == null && actual == null) return; // Existing console path.
+        Require(expected != null && actual != null && expected.CallerSessionId == actual.CallerSessionId &&
+            expected.SessionName == actual.SessionName && expected.UserName == actual.UserName &&
+            expected.DomainName == actual.DomainName && expected.LogonTime == actual.LogonTime &&
+            expected.ConnectTime == actual.ConnectTime && expected.DisconnectTime == actual.DisconnectTime,
+            "RDP logon or connection identity changed.");
+    }
+
+    static void CheckInputDesktop(bool rdp)
+    {
+        if (rdp)
+            Require(UserObjectName(GetProcessWindowStation()) == "WinSta0", "RDP requires WinSta0.");
         const uint DesktopReadObjects = 1;
         IntPtr input = OpenInputDesktop(0, false, DesktopReadObjects);
         Require(input != IntPtr.Zero, "Interactive input desktop unavailable.");
         try
         {
-            Require(DesktopName(input) == "Default" &&
-                DesktopName(GetThreadDesktop(GetCurrentThreadId())) == "Default",
+            Require(UserObjectName(input) == "Default" &&
+                UserObjectName(GetThreadDesktop(GetCurrentThreadId())) == "Default",
                 "The caller must be on the interactive Default desktop.");
         }
         finally { CloseDesktop(input); }
@@ -229,21 +335,25 @@ public static class YuauyDesktopEvidence
         return IsWindowVisible(UniqueChild(progman, "STATIC", ProbeTitle));
     }
 
-    public static Observation Observe(int probePid)
+    public static Observation Observe(int probePid, bool rdp)
     {
         // Physical coordinates for this thread only, restored on every path.
         IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4)); // PER_MONITOR_AWARE_V2
         Require(previous != IntPtr.Zero, "Physical DPI context unavailable.");
-        try { return ObservePhysical(probePid); }
+        try { return ObservePhysical(probePid, rdp); }
         finally
         {
             Require(SetThreadDpiAwarenessContext(previous) != IntPtr.Zero, "DPI context restore failed.");
         }
     }
 
-    static Observation ObservePhysical(int probePid)
+    static Observation ObservePhysical(int probePid, bool rdp)
     {
-        CheckInputDesktop();
+        uint caller = ProcessSession(GetCurrentProcessId());
+        RdpSession session = null;
+        if (rdp) session = ReadRdpSession(caller);
+        else ValidateConsoleSession(caller, WTSGetActiveConsoleSessionId());
+        CheckInputDesktop(rdp);
         IntPtr progman = FindWindow("Progman", null);
         IntPtr shell = GetShellWindow();
         Require(progman != IntPtr.Zero && shell != IntPtr.Zero && IsWindowVisible(progman),
@@ -263,6 +373,13 @@ public static class YuauyDesktopEvidence
             Require(probe != IntPtr.Zero && Owner(probe) == (uint)probePid && IsWindowVisible(probe),
                 "Launched process does not own the visible probe child.");
 
+        if (rdp)
+        {
+            session.ExplorerSessionId = ProcessSession(pid);
+            if (probePid != 0) session.ProbeSessionId = ProcessSession((uint)probePid);
+            ValidateRdpSession(session, probePid != 0);
+        }
+
         Point origin = ScreenPoint(progman, 12, 12);
         var roi = new Rect { Left = origin.X, Top = origin.Y, Right = origin.X + Width, Bottom = origin.Y + Height };
         Rect client;
@@ -280,11 +397,14 @@ public static class YuauyDesktopEvidence
             Require(Bounds(probe).ToString() == roi.ToString(), "Live probe bounds differ from the physical ROI.");
 
         CheckOcclusion(progman, defview, workerw, probe, roi);
+        string topology = String.Format("pid={0} shell=0x{1:X} progman=0x{2:X} ({3}) defview=0x{4:X} ({5}) WorkerW=0x{6:X} ({7}) monitor={8}",
+            pid, shell.ToInt64(), progman.ToInt64(), Bounds(progman), defview.ToInt64(),
+            Bounds(defview), workerw.ToInt64(), workerBounds, info.Monitor);
+        if (rdp)
+            topology += String.Format(" monitor_handle=0x{0:X} work={1} flags={2}", monitor.ToInt64(), info.Work, info.Flags);
         return new Observation {
-            Topology = String.Format("pid={0} shell=0x{1:X} progman=0x{2:X} ({3}) defview=0x{4:X} ({5}) WorkerW=0x{6:X} ({7}) monitor={8}",
-                pid, shell.ToInt64(), progman.ToInt64(), Bounds(progman), defview.ToInt64(),
-                Bounds(defview), workerw.ToInt64(), workerBounds, info.Monitor),
-            ProbeWindow = probe.ToInt64(), X = roi.Left, Y = roi.Top, Width = Width, Height = Height
+            Topology = topology,
+            Session = session, ProbeWindow = probe.ToInt64(), X = roi.Left, Y = roi.Top, Width = Width, Height = Height
         };
     }
 

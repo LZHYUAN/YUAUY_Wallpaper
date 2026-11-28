@@ -15,6 +15,19 @@ Each invocation writes a separate run directory under `rust/target/private-evide
 
 `BLOCKED` (exit 2) records missing or ambiguous observations from an initialized run. Color conversion, an unstable desktop, display capture limitations, or detected occlusion can prevent a valid sample. Inspection has a 5-second process deadline and attachment has an 8-second process deadline. On timeout the controller attempts to stop only the process it launched, and timeout blocks the result. The full host acceptance and T037 remain blocked with `icons=UNVERIFIED`. Icon visibility and actual click-through require independent observations.
 
+## Opt-in RDP diagnostic
+
+From Windows PowerShell 5.1 running inside the already-connected, unlocked RDP desktop under test, use the same trusted probe and local paths. `-RunRdpDiagnostic` selects a separate invocation mode. `-RunLocal` continues to require the active console session.
+
+```powershell
+powershell.exe -NoProfile -File .\scripts\desktop-dcomp-evidence.ps1 -RunRdpDiagnostic `
+    -ProbePath .\target\x86_64-pc-windows-msvc\release\probe_desktop_dcomp.exe
+```
+
+The controller queries the caller's session on the local host. It requires `WTSActive`, RDP protocol `2`, a logged-on user, and an explicit unlocked flag, plus the process window station `WinSta0` and `Default` as both the input and thread desktop. The caller, Explorer shell, and any live probe must share the same nonzero session ID. The controller compares the session name, user, domain, logon time, and last connect and disconnect times with preflight before and after each ROI copy. It also checks the same Explorer topology, ROI monitor, and probe ownership as the console procedure. Query failures, unexpected state or protocol, or detected changes block the run. [WTS query and values](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ne-wtsapi32-wts_info_class) · [WTS extended session state](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wtsinfoex_level1_w) · [Input desktop behavior](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openinputdesktop).
+
+Keep the RDP session connected and unlocked with a stable display configuration throughout the run. The checks observe desktop and session state at discrete points, so a transient change can escape detection if the sampled state and identity are restored. RDP display virtualization, DPI or resolution changes, occlusion, and capture or color conversion can block exact-marker evidence. `session_mode=RDP_DIAGNOSTIC` identifies evidence from the host-side RDP session desktop only. It establishes neither physical-console equivalence nor what the RDP client displayed. The icon and full host acceptance requirements still apply.
+
 ## Fixture-only Windows test
 
 From `rust/`, this command compiles the helper locally and runs in-memory bitmap and output fixtures plus two short-lived `where.exe` processes. It can run on Windows CI without starting a probe, capturing a desktop, or calling any Win32 desktop API.
@@ -24,4 +37,4 @@ powershell.exe -NoProfile -NonInteractive -File .\scripts\desktop-dcomp-evidence
 if ($LASTEXITCODE -ne 0) { throw 'DirectComposition evidence fixtures failed.' }
 ```
 
-The fixtures cover missing host evidence, baseline colors, identical baseline/live pixels, coverage below threshold, insufficient or duplicate samples, process liveness, cleanup and post-exit failures, and ambiguous color changes. The process fixtures verify redirected output and exit codes 0 and 1 after the child has exited. The evidence assertions also reject null exit codes.
+The fixtures cover explicit RDP opt-in, the default console session gate, wrong session IDs, disconnected and locked states, unknown protocol, and changes in logon, connection, or desktop identity. They also cover missing host evidence, baseline colors, identical baseline/live pixels, coverage below threshold, insufficient or duplicate samples, process liveness, cleanup and post-exit failures, and ambiguous color changes. The process fixtures verify redirected output and exit codes 0 and 1 after the child has exited. The evidence assertions also reject null exit codes.
