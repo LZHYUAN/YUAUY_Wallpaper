@@ -14,6 +14,57 @@ enum ZLayer {
     TopLevelAboveProgman,
 }
 
+const PROBE_WIDTH: i32 = 220;
+const PROBE_HEIGHT: i32 = 190;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ClientPosition {
+    x: i32,
+    y: i32,
+}
+
+impl ClientPosition {
+    fn parse(x: &str, y: &str) -> Result<Self, &'static str> {
+        fn coordinate(value: &str) -> Option<i32> {
+            if !value.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            value.parse().ok()
+        }
+        let invalid = "--client-position requires two nonnegative decimal client coordinates";
+        let position = Self {
+            x: coordinate(x).ok_or(invalid)?,
+            y: coordinate(y).ok_or(invalid)?,
+        };
+        position
+            .rect()
+            .ok_or("--client-position rectangle overflows")?;
+        Ok(position)
+    }
+
+    fn rect(self) -> Option<[i32; 4]> {
+        if self.x < 0 || self.y < 0 {
+            return None;
+        }
+        Some([
+            self.x,
+            self.y,
+            self.x.checked_add(PROBE_WIDTH)?,
+            self.y.checked_add(PROBE_HEIGHT)?,
+        ])
+    }
+
+    #[cfg(any(windows, test))]
+    fn fits(self, bounds: [i32; 4]) -> bool {
+        self.rect().is_some_and(|rect| contains(bounds, rect))
+    }
+}
+
+#[cfg(any(windows, test))]
+fn contains([left, top, right, bottom]: [i32; 4], inner: [i32; 4]) -> bool {
+    left <= inner[0] && top <= inner[1] && right >= inner[2] && bottom >= inner[3]
+}
+
 impl ZLayer {
     const fn is_top_level(self) -> bool {
         matches!(
@@ -39,10 +90,19 @@ struct ProbeArgs {
     layer: ZLayer,
     layered_alpha: Option<u8>,
     require_existing_workerw: bool,
+    client_position: Option<ClientPosition>,
 }
 
 fn options(args: impl IntoIterator<Item = String>) -> Result<ProbeArgs, &'static str> {
     let mut args: Vec<String> = args.into_iter().collect();
+    let client_position = match args.as_slice() {
+        [.., flag, x, y] if flag == "--client-position" => {
+            let position = ClientPosition::parse(x, y)?;
+            args.truncate(args.len() - 3);
+            Some(position)
+        }
+        _ => None,
+    };
     let mut top_level = None;
     let mut require_existing_workerw = false;
     let mut remaining = Vec::new();
@@ -67,6 +127,9 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<ProbeArgs, &'static
         }
     }
     args = remaining;
+    if client_position.is_some() && !require_existing_workerw {
+        return Err("--client-position requires --require-existing-workerw");
+    }
     if require_existing_workerw
         && (args.first().is_none_or(|arg| arg != "--attach-modern")
             || !args.iter().any(|arg| arg == "--duration-ms")
@@ -121,6 +184,7 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<ProbeArgs, &'static
             layer,
             layered_alpha,
             require_existing_workerw,
+            client_position,
         }),
     }
 }
@@ -183,7 +247,7 @@ fn main() -> std::process::ExitCode {
         Ok(mode) => mode,
         Err(message) => {
             eprintln!(
-                "REFUSED {message}; use --inspect or --attach-modern [--duration-ms 1..10000] [--layered-alpha 0|128|255] [--above-icon-view] or --attach-modern --duration-ms 1..10000 (--require-existing-workerw | --top-level-below-progman | --top-level-above-progman)"
+                "REFUSED {message}; use --inspect or --attach-modern [--duration-ms 1..10000] [--layered-alpha 0|128|255] [--above-icon-view] or --attach-modern --duration-ms 1..10000 (--require-existing-workerw [--client-position X Y] | --top-level-below-progman | --top-level-above-progman)"
             );
             return std::process::ExitCode::FAILURE;
         }
@@ -208,14 +272,17 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 mod probe {
-    use super::{ProbeArgs, WorkerW, ZLayer, require_modern};
+    use super::{
+        ClientPosition, PROBE_HEIGHT, PROBE_WIDTH, ProbeArgs, WorkerW, ZLayer, contains,
+        require_modern,
+    };
     use std::{
         thread,
         time::{Duration, Instant},
     };
     use windows::{
         Win32::{
-            Foundation::{COLORREF, ERROR_SUCCESS, HMODULE, HWND, SetLastError},
+            Foundation::{COLORREF, ERROR_SUCCESS, HMODULE, HWND, POINT, RECT, SetLastError},
             Graphics::{
                 Direct3D::{D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL},
                 Direct3D11::{
@@ -235,11 +302,19 @@ mod probe {
                     DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice, IDXGIFactory2,
                     IDXGIOutput,
                 },
+                Gdi::{
+                    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO,
+                    MonitorFromRect,
+                },
             },
             System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+            UI::HiDpi::{
+                DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                SetThreadDpiAwarenessContext,
+            },
             UI::WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW,
-                GA_PARENT, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, GetAncestor,
+                GA_PARENT, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, GetAncestor, GetClientRect,
                 GetLayeredWindowAttributes, GetParent, GetShellWindow, GetWindow, GetWindowLongW,
                 GetWindowRect, GetWindowThreadProcessId, HWND_BOTTOM, HWND_TOP, IsWindow,
                 IsWindowVisible, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, MSG, PM_REMOVE,
@@ -417,6 +492,86 @@ mod probe {
         Some([rect.left, rect.top, rect.right, rect.bottom])
     }
 
+    struct PhysicalDpi(DPI_AWARENESS_CONTEXT);
+
+    impl Drop for PhysicalDpi {
+        fn drop(&mut self) {
+            unsafe { SetThreadDpiAwarenessContext(self.0) };
+        }
+    }
+
+    fn client_bounds(hwnd: HWND) -> Result<[i32; 4], Outcome> {
+        let mut rect = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut rect) }.map_err(|e| failure("GetClientRect", e))?;
+        Ok([rect.left, rect.top, rect.right, rect.bottom])
+    }
+
+    fn to_screen(hwnd: HWND, [left, top, right, bottom]: [i32; 4]) -> Result<[i32; 4], Outcome> {
+        let mut start = POINT { x: left, y: top };
+        let mut end = POINT {
+            x: right,
+            y: bottom,
+        };
+        if !unsafe { ClientToScreen(hwnd, &mut start) }.as_bool()
+            || !unsafe { ClientToScreen(hwnd, &mut end) }.as_bool()
+        {
+            return Err(Outcome::Skip("client_to_screen_mapping_failed".to_owned()));
+        }
+        Ok([start.x, start.y, end.x, end.y])
+    }
+
+    fn position_bounds(host: &Host, position: ClientPosition) -> Result<[i32; 4], Outcome> {
+        let worker = host
+            .required_workerw
+            .ok_or_else(|| Outcome::Skip("client_position_requires_verified_WorkerW".to_owned()))?;
+        if !position.fits(client_bounds(host.progman)?) {
+            return Err(Outcome::Skip(
+                "client_position_outside_Progman_client".to_owned(),
+            ));
+        }
+        let client = position
+            .rect()
+            .ok_or_else(|| Outcome::Skip("invalid_client_position".to_owned()))?;
+        let rect = to_screen(host.progman, client)?;
+        let [left, top, right, bottom] = rect;
+        if right.checked_sub(left) != Some(PROBE_WIDTH)
+            || bottom.checked_sub(top) != Some(PROBE_HEIGHT)
+            || !worker.rect.is_some_and(|bounds| contains(bounds, rect))
+            || !contains(to_screen(worker.hwnd, client_bounds(worker.hwnd)?)?, rect)
+        {
+            return Err(Outcome::Skip(
+                "client_position_size_or_WorkerW_bounds_mismatch".to_owned(),
+            ));
+        }
+        let monitor = unsafe {
+            MonitorFromRect(
+                &RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+                MONITOR_DEFAULTTONULL,
+            )
+        };
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if monitor.0.is_null() || !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+            return Err(Outcome::Skip(
+                "client_position_monitor_unavailable".to_owned(),
+            ));
+        }
+        let bounds = info.rcMonitor;
+        if !contains([bounds.left, bounds.top, bounds.right, bounds.bottom], rect) {
+            return Err(Outcome::Skip(
+                "client_position_crosses_monitor_bounds".to_owned(),
+            ));
+        }
+        Ok(rect)
+    }
+
     fn observe_workerw(host: &Host) -> Result<WorkerW<HWND>, &'static str> {
         if unique_direct_child(host.progman, w!("SHELLDLL_DefView"))? != Some(host.defview) {
             return Err("direct_DefView_changed");
@@ -516,6 +671,16 @@ mod probe {
     }
 
     pub(super) fn run(args: ProbeArgs) -> Result<String, Outcome> {
+        let _dpi = if args.client_position.is_some() {
+            let previous =
+                unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+            if previous.0.is_null() {
+                return Err(Outcome::Skip("physical_DPI_context_unavailable".to_owned()));
+            }
+            Some(PhysicalDpi(previous))
+        } else {
+            None
+        };
         let mode = args.mode;
         let layer = args.layer;
         let layered_alpha = args.layered_alpha;
@@ -559,7 +724,9 @@ mod probe {
         let mut rect = Default::default();
         unsafe { GetWindowRect(host.progman, &mut rect) }
             .map_err(|e| failure("GetWindowRect", e))?;
-        if rect.right - rect.left < 240 || rect.bottom - rect.top < 220 {
+        if args.client_position.is_none()
+            && (rect.right - rect.left < 240 || rect.bottom - rect.top < 220)
+        {
             return Err(Outcome::Skip("desktop_too_small".to_owned()));
         }
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
@@ -567,11 +734,28 @@ mod probe {
             .map_err(|e| failure("CoInitializeEx", e))?;
         let _apartment = Apartment;
         validate(&host, mode)?;
+        let expected_bounds = args
+            .client_position
+            .map(|position| position_bounds(&host, position))
+            .transpose()?;
+        let validate_geometry = |hwnd| -> Result<(), Outcome> {
+            if let Some(position) = args.client_position
+                && (Some(position_bounds(&host, position)?) != expected_bounds
+                    || bounds(hwnd) != expected_bounds)
+            {
+                return Err(Outcome::Fail(
+                    "owned_window_physical_bounds_mismatch".to_owned(),
+                ));
+            }
+            Ok(())
+        };
         // Hidden until the composition tree is ready. Layered mode intentionally
         // omits NOREDIRECTIONBITMAP and retains the same DComp WARP visual.
         let top_level = layer.is_top_level();
         let (x, y) = if top_level {
             (rect.left + 12, rect.top + 12)
+        } else if let Some(position) = args.client_position {
+            (position.x, position.y)
         } else {
             (12, 12)
         };
@@ -599,8 +783,8 @@ mod probe {
                 },
                 x,
                 y,
-                220,
-                190,
+                PROBE_WIDTH,
+                PROBE_HEIGHT,
                 if top_level { None } else { Some(host.progman) },
                 None,
                 None,
@@ -620,6 +804,7 @@ mod probe {
                 "owned_window_initial_parent_mismatch".to_owned(),
             ));
         }
+        validate_geometry(hwnd)?;
         let mut layered_readback = "none".to_owned();
         if let Some(alpha) = layered_alpha {
             // Only configure OUR own HWND. Layered children require an explicit
@@ -664,8 +849,8 @@ mod probe {
         let factory: IDXGIFactory2 =
             unsafe { adapter.GetParent() }.map_err(|e| failure("IDXGIFactory2", e))?;
         let desc = DXGI_SWAP_CHAIN_DESC1 {
-            Width: 220,
-            Height: 190,
+            Width: PROBE_WIDTH as u32,
+            Height: PROBE_HEIGHT as u32,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
@@ -725,11 +910,22 @@ mod probe {
         } else {
             SWP_NOACTIVATE | SWP_SHOWWINDOW
         };
-        unsafe { SetWindowPos(hwnd, Some(insert_after), x, y, 220, 190, show_now) }
-            .map_err(|e| failure("SetWindowPos_owned_window", e))?;
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(insert_after),
+                x,
+                y,
+                PROBE_WIDTH,
+                PROBE_HEIGHT,
+                show_now,
+            )
+        }
+        .map_err(|e| failure("SetWindowPos_owned_window", e))?;
         validate(&host, mode)?;
         if host.required_workerw.is_some() {
             validate_owned(hwnd, &host, layer, false)?;
+            validate_geometry(hwnd)?;
             unsafe {
                 SetWindowPos(
                     hwnd,
@@ -750,6 +946,7 @@ mod probe {
             validate(&host, mode)?;
         }
         validate_owned(hwnd, &host, layer, true)?;
+        validate_geometry(hwnd)?;
         let started = Instant::now();
         let mut frames = 0u32;
         let mut busy = 0u32;
@@ -757,6 +954,7 @@ mod probe {
         while started.elapsed() < Duration::from_millis(duration_ms) {
             validate(&host, mode)?;
             validate_owned(hwnd, &host, layer, true)?;
+            validate_geometry(hwnd)?;
             // Opaque saturated magenta, distinct from the legacy lime marker.
             unsafe { context.ClearRenderTargetView(&view, &[0.95, 0.03, 0.75, 1.0]) };
             // No blocking vblank wait in this bounded diagnostic; not an FPS test.
@@ -790,6 +988,7 @@ mod probe {
         }
         validate(&host, mode)?;
         validate_owned(hwnd, &host, layer, true)?;
+        validate_geometry(hwnd)?;
         tree.detach().map_err(|e| failure("DetachCommit", e))?;
         drop(view);
         drop(texture);
@@ -828,6 +1027,78 @@ mod tests {
     use super::*;
     fn parse(args: &[&str]) -> Result<ProbeArgs, &'static str> {
         options(args.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn explicit_client_position_requires_guarded_attach() {
+        let guarded = [
+            "--attach-modern",
+            "--duration-ms",
+            "3000",
+            "--require-existing-workerw",
+        ];
+        assert_eq!(parse(&guarded).unwrap().client_position, None);
+        let with_position = [&guarded[..], &["--client-position", "1024", "0"]].concat();
+        assert_eq!(
+            parse(&with_position).unwrap().client_position,
+            Some(ClientPosition { x: 1024, y: 0 })
+        );
+        for prefix in [
+            &[][..],
+            &["--inspect"],
+            &[
+                "--attach",
+                "--duration-ms",
+                "3000",
+                "--require-existing-workerw",
+            ],
+            &["--attach-modern", "--require-existing-workerw"],
+            &["--attach-modern", "--duration-ms", "3000"],
+            &[&guarded[..], &["--above-icon-view"]].concat(),
+            &[&guarded[..], &["--top-level-below-progman"]].concat(),
+            &[&guarded[..], &["--top-level-above-progman"]].concat(),
+        ] {
+            assert!(parse(&[prefix, &["--client-position", "0", "0"]].concat()).is_err());
+        }
+        for suffix in [
+            &["--client-position"][..],
+            &["--client-position", "0"],
+            &["--client-position", "-1", "0"],
+            &["--client-position", "0", "-1"],
+            &["--client-position", "1.5", "0"],
+            &["--client-position", "0", "NaN"],
+            &["--client-position", "", "0"],
+            &["--client-position", "2147483648", "0"],
+            &["--client-position", "2147483428", "0"],
+            &["--client-position", "0", "2147483458"],
+            &["--client-position", "0", "0", "--client-position", "1", "1"],
+        ] {
+            assert!(
+                parse(&[&guarded[..], suffix].concat()).is_err(),
+                "{suffix:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_client_position_requires_full_client_fit() {
+        let position = ClientPosition { x: 1024, y: 890 };
+        assert_eq!(position.rect(), Some([1024, 890, 1244, 1080]));
+        assert!(position.fits([0, 0, 1920, 1080]));
+        assert!(!position.fits([0, 0, 1920, 1079]));
+        assert!(!position.fits([0, 0, 1243, 1080]));
+        assert!(!position.fits([1025, 0, 1920, 1080]));
+        assert!(
+            ClientPosition {
+                x: i32::MAX - 220,
+                y: i32::MAX - 190
+            }
+            .rect()
+            .is_some()
+        );
+        assert!(ClientPosition { x: i32::MAX, y: 0 }.rect().is_none());
+        assert!(ClientPosition { x: 0, y: i32::MAX }.rect().is_none());
+        assert!(ClientPosition { x: 0, y: -1 }.rect().is_none());
     }
     fn eligible() -> DesktopTopology {
         DesktopTopology {
@@ -939,6 +1210,7 @@ mod tests {
                 layer: ZLayer::BelowDefView,
                 layered_alpha: None,
                 require_existing_workerw: false,
+                client_position: None,
             })
         );
         assert_eq!(
@@ -948,6 +1220,7 @@ mod tests {
                 layer: ZLayer::BelowDefView,
                 layered_alpha: None,
                 require_existing_workerw: false,
+                client_position: None,
             })
         );
         assert_eq!(
@@ -957,6 +1230,7 @@ mod tests {
                 layer: ZLayer::BelowDefView,
                 layered_alpha: None,
                 require_existing_workerw: false,
+                client_position: None,
             })
         );
         assert_eq!(
@@ -971,6 +1245,7 @@ mod tests {
                 layer: ZLayer::AboveDefView,
                 layered_alpha: None,
                 require_existing_workerw: false,
+                client_position: None,
             })
         );
         for alpha in ["0", "128", "255"] {
@@ -987,6 +1262,7 @@ mod tests {
                     layer: ZLayer::BelowDefView,
                     layered_alpha: Some(alpha.parse::<u8>().unwrap()),
                     require_existing_workerw: false,
+                    client_position: None,
                 })
             );
         }
@@ -1002,6 +1278,7 @@ mod tests {
                 layer: ZLayer::AboveDefView,
                 layered_alpha: Some(128),
                 require_existing_workerw: false,
+                client_position: None,
             })
         );
         for duration in ["1", "10000"] {
@@ -1127,6 +1404,7 @@ mod tests {
                     layer,
                     layered_alpha: None,
                     require_existing_workerw: false,
+                    client_position: None,
                 });
                 assert_eq!(
                     parse(&["--attach-modern", "--duration-ms", duration, flag]),

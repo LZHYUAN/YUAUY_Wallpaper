@@ -87,6 +87,67 @@ $after.Session = New-RdpSessionFixture
 $after.Topology = 'changed fixture desktop'
 Assert-Blocked 'host bounds' { Assert-SameDesktop $before $after }
 $count++
+$after.Topology = $before.Topology
+$after.ClientX = 1
+Assert-Blocked 'ROI coordinates changed' { Assert-SameDesktop $before $after }
+$count++
+
+function New-RoiFixtureRect([int] $Left, [int] $Top, [int] $Right, [int] $Bottom) {
+    [YuauyDesktopEvidence+Rect]::new($Left, $Top, $Right, $Bottom)
+}
+
+$full = New-RoiFixtureRect 0 0 1920 1080
+$overlay = New-RoiFixtureRect 0 0 1024 768
+$child = New-RoiFixtureRect 1100 0 1300 100
+$roi = [YuauyDesktopEvidence]::SelectRoi($full, $full, @($full), @($overlay), @())
+if ($roi.ToString() -cne '1024,0,1244,190') { throw 'ROI did not move past the overlay at (12,12).' }
+$count++
+$band = New-RoiFixtureRect 0 0 1920 768
+$roi = [YuauyDesktopEvidence]::SelectRoi($full, $full, @($full), @($band), @())
+if ($roi.ToString() -cne '0,768,220,958') { throw 'ROI did not move below a full-width overlay.' }
+$count++
+Assert-Blocked '1 top-level, 0 Progman child' {
+    [YuauyDesktopEvidence]::SelectRoi($full, $full, @($full), @($full), @())
+}
+$count++
+$worker = New-RoiFixtureRect 900 600 1500 1000
+$monitor = New-RoiFixtureRect 0 0 1280 900
+$roi = [YuauyDesktopEvidence]::SelectRoi($full, $worker, @($monitor), @($overlay), @())
+if ($roi.ToString() -cne '1024,600,1244,790') { throw 'ROI escaped the WorkerW/monitor intersection.' }
+$count++
+$narrow = New-RoiFixtureRect 1061 600 1500 1000
+Assert-Blocked '0 monitor intersections of sufficient size' {
+    [YuauyDesktopEvidence]::SelectRoi($full, $narrow, @($monitor), @(), @())
+}
+$count++
+$leftStrip = New-RoiFixtureRect 0 0 110 1080
+$rightStrip = New-RoiFixtureRect 110 0 220 1080
+Assert-Blocked '0 monitor intersections of sufficient size' {
+    [YuauyDesktopEvidence]::SelectRoi($full, $full, @($leftStrip, $rightStrip), @(), @())
+}
+$count++
+$left = New-RoiFixtureRect -1024 -100 0 668
+$desktopBounds = New-RoiFixtureRect -1024 -100 1920 1080
+$roi = [YuauyDesktopEvidence]::SelectRoi($desktopBounds, $desktopBounds, @($full, $left), @($overlay), @())
+$reordered = [YuauyDesktopEvidence]::SelectRoi($desktopBounds, $desktopBounds, @($left, $full), @($overlay), @())
+if ($roi.ToString() -cne '-1024,-100,-804,90' -or $roi.ToString() -cne $reordered.ToString()) {
+    throw 'Negative-origin selection depended on monitor order.'
+}
+$count++
+$firstOrder = [YuauyDesktopEvidence]::SelectRoi($full, $full, @($full), @($overlay, $child), @())
+$secondOrder = [YuauyDesktopEvidence]::SelectRoi($full, $full, @($full), @($child, $overlay), @())
+if ($firstOrder.ToString() -cne '1300,0,1520,190' -or $firstOrder.ToString() -cne $secondOrder.ToString()) {
+    throw 'ROI selection depended on blocker order.'
+}
+$count++
+[YuauyDesktopEvidence]::CheckOcclusion($firstOrder, @($overlay), @($child))
+Assert-Blocked 'overlapping Progman child' {
+    [YuauyDesktopEvidence]::CheckOcclusion($firstOrder, @($overlay), @($child, $firstOrder))
+}
+Assert-Blocked 'overlapping top-level window' {
+    [YuauyDesktopEvidence]::CheckOcclusion($firstOrder, @($overlay, $firstOrder), @($child))
+}
+$count += 3
 
 function New-FixtureBitmap([int] $MarkerPixels) {
     $bitmap = [Drawing.Bitmap]::new(10, 10)

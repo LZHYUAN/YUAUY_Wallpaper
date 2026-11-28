@@ -117,15 +117,18 @@ function Complete-Probe($Run, $Clock, $DeadlineMs, $State) {
 }
 
 function Assert-SameDesktop($Expected, $Observation) {
-    if ($Observation.Topology -cne $Expected.Topology -or $Observation.X -ne $Expected.X -or $Observation.Y -ne $Expected.Y) {
-        throw 'Explorer, host bounds, or screen coordinates changed.'
+    if ($Observation.Topology -cne $Expected.Topology -or
+        $Observation.X -ne $Expected.X -or $Observation.Y -ne $Expected.Y -or
+        $Observation.Width -ne $Expected.Width -or $Observation.Height -ne $Expected.Height -or
+        $Observation.ClientX -ne $Expected.ClientX -or $Observation.ClientY -ne $Expected.ClientY) {
+        throw 'Explorer, host bounds, or ROI coordinates changed.'
     }
     [YuauyDesktopEvidence]::AssertSameRdpSession($Expected.Session, $Observation.Session)
 }
 
 function Save-Sample([string] $Name, [string] $Phase, [bool] $ExpectLive) {
     $pidToCheck = if ($ExpectLive) { $probe.Id } else { 0 }
-    $before = [YuauyDesktopEvidence]::Observe($pidToCheck, $rdp)
+    $before = [YuauyDesktopEvidence]::Observe($pidToCheck, $rdp, $desktop)
     Assert-SameDesktop $desktop $before
     $liveBefore = $null -ne $probe -and -not $probe.HasExited
     if ($liveBefore -ne $ExpectLive) { throw "Unexpected probe process state before $Name." }
@@ -136,7 +139,7 @@ function Save-Sample([string] $Name, [string] $Phase, [bool] $ExpectLive) {
     try {
         $end = $clock.Elapsed.TotalMilliseconds
         $utcEnd = [DateTime]::UtcNow.ToString('o')
-        $after = [YuauyDesktopEvidence]::Observe($pidToCheck, $rdp)
+        $after = [YuauyDesktopEvidence]::Observe($pidToCheck, $rdp, $desktop)
         $liveAfter = $null -ne $probe -and -not $probe.HasExited
         Assert-SameDesktop $desktop $after
         if ($liveAfter -ne $ExpectLive -or $before.ProbeWindow -ne $after.ProbeWindow) {
@@ -198,7 +201,7 @@ try {
     $report.WindowsBuild = "$($version.CurrentBuildNumber).$($version.UBR)"
     $report.ProbeSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
     if ($rdp) {
-        $desktop = [YuauyDesktopEvidence]::Observe(0, $rdp)
+        $desktop = [YuauyDesktopEvidence]::SelectDesktop($rdp)
         $report.Desktop = $desktop
     }
     $report.Inspection = @{ Pid = $null; TimedOut = $false; Exited = $false; ExitCode = $null; ExitObservedUtc = $null }
@@ -211,19 +214,20 @@ try {
     Assert-ExistingWorkerW $report.Inspection.ExitCode (Get-Content -LiteralPath (Join-Path $runDirectory 'inspect.stdout.txt'))
 
     if (-not $rdp) {
-        $desktop = [YuauyDesktopEvidence]::Observe(0, $rdp)
-        $report.Desktop = $desktop | Select-Object Topology, ProbeWindow, X, Y, Width, Height
+        $desktop = [YuauyDesktopEvidence]::SelectDesktop($rdp)
+        $report.Desktop = $desktop | Select-Object Topology, ProbeWindow, X, Y, Width, Height, ClientX, ClientY
     }
     $baseline = Save-Sample 'before-1' 'before' $false
     Start-Sleep -Milliseconds 250
     $control = Save-Sample 'before-2' 'before' $false
     if ($control.Pixels.Changed -ne 0) { throw 'ROI baseline is unstable.' }
-    if ($rdp) { Assert-SameDesktop $desktop ([YuauyDesktopEvidence]::Observe(0, $rdp)) }
+    Assert-SameDesktop $desktop ([YuauyDesktopEvidence]::Observe(0, $rdp, $desktop))
 
     $report.Probe = @{ Pid = $null; LaunchRequestedUtc = [DateTime]::UtcNow.ToString('o'); TimedOut = $false; Exited = $false; ExitCode = $null; ExitObservedUtc = $null }
     $launchMs = $clock.ElapsedMilliseconds
     $probeDeadline = $launchMs + 8000
-    $attachment = Start-Probe $exe $runDirectory 'probe' "--attach-modern --duration-ms $durationMs --require-existing-workerw"
+    $arguments = "--attach-modern --duration-ms $durationMs --require-existing-workerw --client-position $($desktop.ClientX) $($desktop.ClientY)"
+    $attachment = Start-Probe $exe $runDirectory 'probe' $arguments
     $probe = $attachment.Process
     $report.Probe.Pid = $probe.Id
     $visible = $false
@@ -253,7 +257,7 @@ try {
             $report.ProbeCleanupConfirmed = $true
 
             # Verify named child absence even if no live frame could be scored.
-            Assert-SameDesktop $desktop ([YuauyDesktopEvidence]::Observe(0, $rdp))
+            Assert-SameDesktop $desktop ([YuauyDesktopEvidence]::Observe(0, $rdp, $desktop))
             $report.OwnedWindowAbsentAfterExit = $true
             foreach ($window in $liveWindows) {
                 if ([YuauyDesktopEvidence]::IsWindow([IntPtr]::new([long]$window))) {

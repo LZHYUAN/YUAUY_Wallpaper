@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -83,9 +84,23 @@ public static class YuauyDesktopEvidence
     const int MarkerRgb = 0xF208BF;
 
     [StructLayout(LayoutKind.Sequential)]
-    struct Rect
+    public struct Rect
     {
         public int Left, Top, Right, Bottom;
+
+        public Rect(int left, int top, int right, int bottom)
+        {
+            Left = left;
+            Top = top;
+            Right = right;
+            Bottom = bottom;
+        }
+
+        public Rect Intersect(Rect other)
+        {
+            return new Rect(Math.Max(Left, other.Left), Math.Max(Top, other.Top),
+                Math.Min(Right, other.Right), Math.Min(Bottom, other.Bottom));
+        }
 
         public bool Contains(Rect inner)
         {
@@ -110,6 +125,8 @@ public static class YuauyDesktopEvidence
 
     [StructLayout(LayoutKind.Sequential)]
     struct MonitorInfo { public int Size; public Rect Monitor, Work; public uint Flags; }
+
+    delegate bool MonitorCallback(IntPtr monitor, IntPtr dc, ref Rect bounds, IntPtr data);
 
     enum WtsInfoClass { ConnectState = 8, ClientProtocolType = 16, SessionInfoEx = 25 }
     const int WtsActive = 0;
@@ -148,7 +165,7 @@ public static class YuauyDesktopEvidence
         public string Topology;
         public RdpSession Session;
         public long ProbeWindow;
-        public int X, Y, Width, Height;
+        public int X, Y, Width, Height, ClientX, ClientY;
     }
 
     public sealed class PixelCounts
@@ -169,6 +186,9 @@ public static class YuauyDesktopEvidence
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
+    [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr window, ref Point point);
+    [DllImport("user32.dll")]
+    static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonitorCallback callback, IntPtr data);
     [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref Rect rect, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
@@ -328,6 +348,96 @@ public static class YuauyDesktopEvidence
         return point;
     }
 
+    static Rect ScreenClient(IntPtr window, out Rect client)
+    {
+        Require(GetClientRect(window, out client), "Desktop host client bounds unavailable.");
+        Point start = ScreenPoint(window, client.Left, client.Top);
+        Point end = ScreenPoint(window, client.Right, client.Bottom);
+        return new Rect(start.X, start.Y, end.X, end.Y);
+    }
+
+    static Point ClientPosition(IntPtr parent, Rect roi, Rect client)
+    {
+        var start = new Point { X = roi.Left, Y = roi.Top };
+        var end = new Point { X = roi.Right, Y = roi.Bottom };
+        Require(ScreenToClient(parent, ref start) && ScreenToClient(parent, ref end),
+            "Screen-to-client mapping failed.");
+        Require(start.X >= 0 && start.Y >= 0 && (long)end.X - start.X == Width &&
+            (long)end.Y - start.Y == Height && client.Contains(new Rect(start.X, start.Y, end.X, end.Y)),
+            "The physical ROI does not map to a same-sized rectangle in the Progman client.");
+        Point screenStart = ScreenPoint(parent, start.X, start.Y);
+        Point screenEnd = ScreenPoint(parent, end.X, end.Y);
+        Require(screenStart.X == roi.Left && screenStart.Y == roi.Top &&
+            screenEnd.X == roi.Right && screenEnd.Y == roi.Bottom, "Progman client mapping did not round-trip.");
+        return start;
+    }
+
+    static Rect[] MonitorBounds()
+    {
+        var monitors = new List<Rect>();
+        MonitorCallback collect = delegate(IntPtr monitor, IntPtr dc, ref Rect bounds, IntPtr data)
+        {
+            if (monitors.Count == 64 || bounds.Left >= bounds.Right || bounds.Top >= bounds.Bottom)
+                return false;
+            monitors.Add(bounds);
+            return true;
+        };
+        Require(EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, collect, IntPtr.Zero) && monitors.Count != 0,
+            "Could not enumerate valid monitor bounds within the 64-monitor limit.");
+        return monitors.ToArray();
+    }
+
+    public static Rect SelectRoi(Rect client, Rect worker, Rect[] monitors, Rect[] topLevel, Rect[] children)
+    {
+        var blockers = new List<Rect>(topLevel);
+        blockers.AddRange(children);
+        blockers.Sort((a, b) => a.Left.CompareTo(b.Left));
+        Rect host = client.Intersect(worker);
+        Rect? best = null;
+        int eligible = 0;
+        int remainingChecks = 4000000;
+        foreach (Rect monitor in monitors)
+        {
+            Rect area = host.Intersect(monitor);
+            if ((long)area.Right - area.Left < Width || (long)area.Bottom - area.Top < Height)
+                continue;
+            eligible++;
+            var rows = new SortedSet<int> { area.Top };
+            var local = new List<Rect>();
+            foreach (Rect blocker in blockers)
+            {
+                if (!blocker.Overlaps(area)) continue;
+                local.Add(blocker);
+                // Moving down can first open a gap at the bottom of a blocker.
+                if (blocker.Bottom > area.Top && (long)blocker.Bottom + Height <= area.Bottom)
+                    rows.Add(blocker.Bottom);
+            }
+            foreach (int y in rows)
+            {
+                long x = area.Left;
+                foreach (Rect blocker in local)
+                {
+                    if (--remainingChecks < 0)
+                        throw new InvalidOperationException(String.Format(
+                            "Safe ROI search exceeded its check budget ({0} top-level, {1} Progman child blockers).",
+                            topLevel.Length, children.Length));
+                    if (x + Width <= blocker.Left) break;
+                    if (blocker.Top < y + Height && blocker.Bottom > y && blocker.Right > x)
+                        x = blocker.Right;
+                }
+                if (x + Width > area.Right) continue;
+                if (!best.HasValue || y < best.Value.Top || (y == best.Value.Top && x < best.Value.Left))
+                    best = new Rect((int)x, y, (int)(x + Width), y + Height);
+                break;
+            }
+        }
+        if (!best.HasValue)
+            throw new InvalidOperationException(String.Format(
+                "No unobstructed {0}x{1} ROI across {2} monitor intersections of sufficient size ({3} top-level, {4} Progman child blockers).",
+                Width, Height, eligible, topLevel.Length, children.Length));
+        return best.Value;
+    }
+
     public static bool ProbeVisible()
     {
         IntPtr progman = FindWindow("Progman", null);
@@ -335,19 +445,24 @@ public static class YuauyDesktopEvidence
         return IsWindowVisible(UniqueChild(progman, "STATIC", ProbeTitle));
     }
 
-    public static Observation Observe(int probePid, bool rdp)
+    public static Observation SelectDesktop(bool rdp)
+    {
+        return Observe(0, rdp, null);
+    }
+
+    public static Observation Observe(int probePid, bool rdp, Observation pinned)
     {
         // Physical coordinates for this thread only, restored on every path.
         IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4)); // PER_MONITOR_AWARE_V2
         Require(previous != IntPtr.Zero, "Physical DPI context unavailable.");
-        try { return ObservePhysical(probePid, rdp); }
+        try { return ObservePhysical(probePid, rdp, pinned); }
         finally
         {
             Require(SetThreadDpiAwarenessContext(previous) != IntPtr.Zero, "DPI context restore failed.");
         }
     }
 
-    static Observation ObservePhysical(int probePid, bool rdp)
+    static Observation ObservePhysical(int probePid, bool rdp, Observation pinned)
     {
         uint caller = ProcessSession(GetCurrentProcessId());
         RdpSession session = null;
@@ -380,47 +495,69 @@ public static class YuauyDesktopEvidence
             ValidateRdpSession(session, probePid != 0);
         }
 
-        Point origin = ScreenPoint(progman, 12, 12);
-        var roi = new Rect { Left = origin.X, Top = origin.Y, Right = origin.X + Width, Bottom = origin.Y + Height };
-        Rect client;
-        Require(GetClientRect(progman, out client), "Progman client bounds unavailable.");
-        Point clientEnd = ScreenPoint(progman, client.Right, client.Bottom);
-        Require(clientEnd.X >= roi.Right && clientEnd.Y >= roi.Bottom, "ROI exceeds the Progman client.");
+        Rect client, workerClient;
+        Rect screenClient = ScreenClient(progman, out client);
         Rect workerBounds = Bounds(workerw);
-        Require(workerBounds.Contains(roi), "ROI exceeds the WorkerW bounds.");
+        Rect screenWorkerClient = ScreenClient(workerw, out workerClient);
+        Rect screenWorker = screenWorkerClient.Intersect(workerBounds);
+        Rect roi = pinned == null ? screenClient.Intersect(screenWorker) :
+            new Rect(pinned.X, pinned.Y, checked(pinned.X + Width), checked(pinned.Y + Height));
+        if (pinned != null)
+        {
+            Require(screenClient.Contains(roi), "Pinned ROI exceeds the Progman client.");
+            Require(screenWorker.Contains(roi), "Pinned ROI exceeds the WorkerW bounds.");
+        }
+        List<Rect> topLevel, children;
+        ReadBlockers(progman, defview, workerw, probe, roi, out topLevel, out children);
+        Rect[] topLevelBounds = topLevel.ToArray();
+        Rect[] childBounds = children.ToArray();
+        if (pinned == null)
+            roi = SelectRoi(screenClient, screenWorker, MonitorBounds(), topLevelBounds, childBounds);
+        CheckOcclusion(roi, topLevelBounds, childBounds);
+        Point position = ClientPosition(progman, roi, client);
 
         IntPtr monitor = MonitorFromRect(ref roi, 0); // MONITOR_DEFAULTTONULL
         var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
         Require(monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info) && info.Monitor.Contains(roi),
             "ROI must be fully on a single monitor.");
         if (probe != IntPtr.Zero)
-            Require(Bounds(probe).ToString() == roi.ToString(), "Live probe bounds differ from the physical ROI.");
+        {
+            Rect actual = Bounds(probe);
+            Require(actual.Contains(roi) && roi.Contains(actual), "Live probe bounds differ from the physical ROI.");
+        }
 
-        CheckOcclusion(progman, defview, workerw, probe, roi);
-        string topology = String.Format("pid={0} shell=0x{1:X} progman=0x{2:X} ({3}) defview=0x{4:X} ({5}) WorkerW=0x{6:X} ({7}) monitor={8}",
+        string topology = String.Format("pid={0} shell=0x{1:X} progman=0x{2:X} ({3}) defview=0x{4:X} ({5}) WorkerW=0x{6:X} ({7}) monitor={8} progman_client={9} worker_client={10} monitor_handle=0x{11:X}",
             pid, shell.ToInt64(), progman.ToInt64(), Bounds(progman), defview.ToInt64(),
-            Bounds(defview), workerw.ToInt64(), workerBounds, info.Monitor);
+            Bounds(defview), workerw.ToInt64(), workerBounds, info.Monitor, screenClient, screenWorkerClient, monitor.ToInt64());
         if (rdp)
-            topology += String.Format(" monitor_handle=0x{0:X} work={1} flags={2}", monitor.ToInt64(), info.Work, info.Flags);
+            topology += String.Format(" work={0} flags={1}", info.Work, info.Flags);
         return new Observation {
             Topology = topology,
-            Session = session, ProbeWindow = probe.ToInt64(), X = roi.Left, Y = roi.Top, Width = Width, Height = Height
+            Session = session, ProbeWindow = probe.ToInt64(), X = roi.Left, Y = roi.Top, Width = Width, Height = Height,
+            ClientX = position.X, ClientY = position.Y
         };
     }
 
-    static void CheckOcclusion(IntPtr progman, IntPtr defview, IntPtr workerw, IntPtr probe, Rect roi)
+    static void ReadBlockers(IntPtr progman, IntPtr defview, IntPtr workerw, IntPtr probe, Rect region,
+        out List<Rect> topLevel, out List<Rect> children)
     {
         // Conservative rectangle checks. A visible intersecting non-cloaked
         // window above Progman makes the sample unusable, regardless of transparency.
+        topLevel = new List<Rect>();
+        children = new List<Rect>();
         IntPtr window = GetTopWindow(IntPtr.Zero);
         for (int i = 0; i < 4096 && window != IntPtr.Zero && window != progman; i++)
         {
-            if (IsWindowVisible(window) && Bounds(window).Overlaps(roi))
+            if (IsWindowVisible(window))
             {
-                uint cloaked;
-                const int DwmwaCloaked = 14;
-                Require(DwmGetWindowAttribute(window, DwmwaCloaked, out cloaked, sizeof(uint)) == 0 &&
-                    cloaked != 0, "ROI occluded or ambiguous: overlapping top-level window above Progman.");
+                Rect bounds = Bounds(window);
+                if (bounds.Overlaps(region))
+                {
+                    uint cloaked;
+                    const int DwmwaCloaked = 14;
+                    if (DwmGetWindowAttribute(window, DwmwaCloaked, out cloaked, sizeof(uint)) != 0 || cloaked == 0)
+                        topLevel.Add(bounds);
+                }
             }
             window = GetWindow(window, NextWindow);
         }
@@ -437,13 +574,23 @@ public static class YuauyDesktopEvidence
                 Require(sawDefView, "Probe above DefView.");
                 sawProbe = true;
             }
-            else
-                Require(!IsWindowVisible(window) || !Bounds(window).Overlaps(roi),
-                    "ROI occluded or ambiguous: overlapping Progman child.");
+            else if (IsWindowVisible(window))
+            {
+                Rect bounds = Bounds(window);
+                if (bounds.Overlaps(region)) children.Add(bounds);
+            }
             window = GetWindow(window, NextWindow);
         }
         Require(window == workerw && sawDefView && (probe == IntPtr.Zero || sawProbe),
             "Could not verify DefView / probe / WorkerW sibling order.");
+    }
+
+    public static void CheckOcclusion(Rect roi, Rect[] topLevel, Rect[] children)
+    {
+        foreach (Rect blocker in topLevel)
+            Require(!blocker.Overlaps(roi), "ROI occluded or ambiguous: overlapping top-level window above Progman.");
+        foreach (Rect blocker in children)
+            Require(!blocker.Overlaps(roi), "ROI occluded or ambiguous: overlapping Progman child.");
     }
 
     public static Bitmap Capture(Observation roi)
