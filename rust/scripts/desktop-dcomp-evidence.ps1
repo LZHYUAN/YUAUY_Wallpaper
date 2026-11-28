@@ -2,7 +2,7 @@
 param(
     [Parameter(ParameterSetName = 'Local')][switch] $RunLocal,
     [Parameter(ParameterSetName = 'Local')][string] $ProbePath,
-    [Parameter(ParameterSetName = 'Local')][string] $EvidenceRoot = (Join-Path $PSScriptRoot '..\target\private-evidence'),
+    [Parameter(ParameterSetName = 'Local')][string] $EvidenceRoot,
     [Parameter(Mandatory, ParameterSetName = 'SelfTest')][switch] $SelfTest
 )
 
@@ -66,6 +66,10 @@ if (-not ('YuauyDesktopEvidence' -as [type])) {
 if ($SelfTest) {
     & (Join-Path $PSScriptRoot 'desktop-dcomp-evidence.tests.ps1')
     return
+}
+
+if (-not $PSBoundParameters.ContainsKey('EvidenceRoot')) {
+    $EvidenceRoot = Join-Path $PSScriptRoot '..\target\private-evidence'
 }
 
 function Get-LocalPath([string] $Path) {
