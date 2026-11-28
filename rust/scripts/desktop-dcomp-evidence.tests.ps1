@@ -100,11 +100,11 @@ $full = New-RoiFixtureRect 0 0 1920 1080
 $overlay = New-RoiFixtureRect 0 0 1024 768
 $child = New-RoiFixtureRect 1100 0 1300 100
 $roi = [YuauyDesktopEvidence]::SelectRoi($full, $full, @($full), @($overlay), @())
-if ($roi.ToString() -cne '1024,0,1244,190') { throw 'ROI did not move past the overlay at (12,12).' }
+if ($roi.ToString() -cne '1056,0,1276,190') { throw 'ROI did not clear the overlay by 32 pixels.' }
 $count++
 $band = New-RoiFixtureRect 0 0 1920 768
 $roi = [YuauyDesktopEvidence]::SelectRoi($full, $full, @($full), @($band), @())
-if ($roi.ToString() -cne '0,768,220,958') { throw 'ROI did not move below a full-width overlay.' }
+if ($roi.ToString() -cne '0,800,220,990') { throw 'ROI did not clear the full-width overlay by 32 pixels.' }
 $count++
 Assert-Blocked '1 top-level, 0 Progman child' {
     [YuauyDesktopEvidence]::SelectRoi($full, $full, @($full), @($full), @())
@@ -113,7 +113,7 @@ $count++
 $worker = New-RoiFixtureRect 900 600 1500 1000
 $monitor = New-RoiFixtureRect 0 0 1280 900
 $roi = [YuauyDesktopEvidence]::SelectRoi($full, $worker, @($monitor), @($overlay), @())
-if ($roi.ToString() -cne '1024,600,1244,790') { throw 'ROI escaped the WorkerW/monitor intersection.' }
+if ($roi.ToString() -cne '1056,600,1276,790') { throw 'ROI escaped the guarded WorkerW/monitor intersection.' }
 $count++
 $narrow = New-RoiFixtureRect 1061 600 1500 1000
 Assert-Blocked '0 monitor intersections of sufficient size' {
@@ -134,9 +134,28 @@ if ($roi.ToString() -cne '-1024,-100,-804,90' -or $roi.ToString() -cne $reordere
     throw 'Negative-origin selection depended on monitor order.'
 }
 $count++
+$adjacent = New-RoiFixtureRect -1100 -100 -1024 100
+$roi = [YuauyDesktopEvidence]::SelectRoi($left, $left, @($left), @(), @($adjacent))
+if ($roi.ToString() -cne '-992,-100,-772,90') { throw 'ROI ignored a child just outside the host bounds.' }
+$count++
+
+$min = [int]::MinValue
+$minArea = New-RoiFixtureRect $min $min ($min + 252) ($min + 190)
+$minBlocker = New-RoiFixtureRect $min $min ($min + 1) ($min + 1)
+Assert-Blocked 'No unobstructed' {
+    [YuauyDesktopEvidence]::SelectRoi($minArea, $minArea, @($minArea), @($minBlocker), @())
+}
+$max = [int]::MaxValue
+$maxArea = New-RoiFixtureRect ($max - 220) ($max - 221) $max ($max - 31)
+$maxBlocker = New-RoiFixtureRect ($max - 10) ($max - 31) $max $max
+Assert-Blocked 'No unobstructed' {
+    [YuauyDesktopEvidence]::SelectRoi($maxArea, $maxArea, @($maxArea), @(), @($maxBlocker))
+}
+$count += 2
+
 $firstOrder = [YuauyDesktopEvidence]::SelectRoi($full, $full, @($full), @($overlay, $child), @())
 $secondOrder = [YuauyDesktopEvidence]::SelectRoi($full, $full, @($full), @($child, $overlay), @())
-if ($firstOrder.ToString() -cne '1300,0,1520,190' -or $firstOrder.ToString() -cne $secondOrder.ToString()) {
+if ($firstOrder.ToString() -cne '1332,0,1552,190' -or $firstOrder.ToString() -cne $secondOrder.ToString()) {
     throw 'ROI selection depended on blocker order.'
 }
 $count++
@@ -146,6 +165,19 @@ Assert-Blocked 'overlapping Progman child' {
 }
 Assert-Blocked 'overlapping top-level window' {
     [YuauyDesktopEvidence]::CheckOcclusion($firstOrder, @($overlay, $firstOrder), @($child))
+}
+$count += 3
+
+# The pinned ROI is clear at 32 pixels and blocked at 31 on either side.
+$movedChild = New-RoiFixtureRect 1101 0 1301 100
+Assert-Blocked 'Progman child or its guard band' {
+    [YuauyDesktopEvidence]::CheckOcclusion($firstOrder, @($overlay), @($movedChild))
+}
+$rightOverlay = New-RoiFixtureRect 1584 0 1920 768
+[YuauyDesktopEvidence]::CheckOcclusion($firstOrder, @($overlay, $rightOverlay), @($child))
+$movedOverlay = New-RoiFixtureRect 1583 0 1920 768
+Assert-Blocked 'top-level window above Progman or its guard band' {
+    [YuauyDesktopEvidence]::CheckOcclusion($firstOrder, @($overlay, $movedOverlay), @($child))
 }
 $count += 3
 

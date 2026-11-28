@@ -81,6 +81,7 @@ public static class YuauyDesktopEvidence
     const uint NextWindow = 2;
     const int Width = 220;
     const int Height = 190;
+    const int BlockerGuardPixels = 32;
     const int MarkerRgb = 0xF208BF;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -112,6 +113,15 @@ public static class YuauyDesktopEvidence
         {
             return Left < other.Right && Right > other.Left &&
                 Top < other.Bottom && Bottom > other.Top;
+        }
+
+        internal Rect WithBlockerGuard()
+        {
+            return new Rect(
+                (int)Math.Max(int.MinValue, (long)Left - BlockerGuardPixels),
+                (int)Math.Max(int.MinValue, (long)Top - BlockerGuardPixels),
+                (int)Math.Min(int.MaxValue, (long)Right + BlockerGuardPixels),
+                (int)Math.Min(int.MaxValue, (long)Bottom + BlockerGuardPixels));
         }
 
         public override string ToString()
@@ -389,8 +399,9 @@ public static class YuauyDesktopEvidence
 
     public static Rect SelectRoi(Rect client, Rect worker, Rect[] monitors, Rect[] topLevel, Rect[] children)
     {
-        var blockers = new List<Rect>(topLevel);
-        blockers.AddRange(children);
+        var blockers = new List<Rect>(topLevel.Length + children.Length);
+        foreach (Rect blocker in topLevel) blockers.Add(blocker.WithBlockerGuard());
+        foreach (Rect blocker in children) blockers.Add(blocker.WithBlockerGuard());
         blockers.Sort((a, b) => a.Left.CompareTo(b.Left));
         Rect host = client.Intersect(worker);
         Rect? best = null;
@@ -541,8 +552,8 @@ public static class YuauyDesktopEvidence
     static void ReadBlockers(IntPtr progman, IntPtr defview, IntPtr workerw, IntPtr probe, Rect region,
         out List<Rect> topLevel, out List<Rect> children)
     {
-        // Conservative rectangle checks. A visible intersecting non-cloaked
-        // window above Progman makes the sample unusable, regardless of transparency.
+        // Include nearby blockers whose guard bands reach the search area or pinned ROI.
+        // Store the original bounds so selection and occlusion checks apply the same margin once.
         topLevel = new List<Rect>();
         children = new List<Rect>();
         IntPtr window = GetTopWindow(IntPtr.Zero);
@@ -551,7 +562,7 @@ public static class YuauyDesktopEvidence
             if (IsWindowVisible(window))
             {
                 Rect bounds = Bounds(window);
-                if (bounds.Overlaps(region))
+                if (bounds.WithBlockerGuard().Overlaps(region))
                 {
                     uint cloaked;
                     const int DwmwaCloaked = 14;
@@ -577,7 +588,7 @@ public static class YuauyDesktopEvidence
             else if (IsWindowVisible(window))
             {
                 Rect bounds = Bounds(window);
-                if (bounds.Overlaps(region)) children.Add(bounds);
+                if (bounds.WithBlockerGuard().Overlaps(region)) children.Add(bounds);
             }
             window = GetWindow(window, NextWindow);
         }
@@ -588,9 +599,11 @@ public static class YuauyDesktopEvidence
     public static void CheckOcclusion(Rect roi, Rect[] topLevel, Rect[] children)
     {
         foreach (Rect blocker in topLevel)
-            Require(!blocker.Overlaps(roi), "ROI occluded or ambiguous: overlapping top-level window above Progman.");
+            Require(!blocker.WithBlockerGuard().Overlaps(roi),
+                "ROI occluded or ambiguous: overlapping top-level window above Progman or its guard band.");
         foreach (Rect blocker in children)
-            Require(!blocker.Overlaps(roi), "ROI occluded or ambiguous: overlapping Progman child.");
+            Require(!blocker.WithBlockerGuard().Overlaps(roi),
+                "ROI occluded or ambiguous: overlapping Progman child or its guard band.");
     }
 
     public static Bitmap Capture(Observation roi)
