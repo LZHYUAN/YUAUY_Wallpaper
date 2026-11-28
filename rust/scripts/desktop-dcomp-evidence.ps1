@@ -11,7 +11,7 @@ $ErrorActionPreference = 'Stop'
 $durationMs = 3000
 
 function Assert-ExistingWorkerW($ExitCode, $Lines) {
-    if ($ExitCode -ne 0 -or @(@($Lines) -cmatch '^INSPECT_ONLY .*\battach_eligible=true .*\bworkerw_eligible=true composition=NOT_RUN\b').Count -ne 1) {
+    if ($null -eq $ExitCode -or $ExitCode -ne 0 -or @(@($Lines) -cmatch '^INSPECT_ONLY .*\battach_eligible=true .*\bworkerw_eligible=true composition=NOT_RUN\b').Count -ne 1) {
         throw 'Read-only inspection did not verify an existing eligible WorkerW.'
     }
 }
@@ -20,7 +20,7 @@ function Assert-ProbeCleanup($ExitCode, $Stdout, $Stderr) {
     $cleanup = @(@($Stdout) -cmatch '^CLEANUP .*\bplacement=below_defview frames=[1-9][0-9]* .*\bchild_destroyed=true\b')
     $summary = @(@($Stdout) -cmatch "^API_SUBMISSIONS_ONLY .*\bplacement=below_defview .*\bpresent_s_ok=[1-9][0-9]* .*\bduration_ms=$durationMs sibling_order_verified=true require_existing_workerw=true parent=Progman child_destroyed=true\b")
     $hostReadback = @(@($Stdout) -cmatch '^READ_ONLY_WORKERW .*\bworkerw_eligible=true\b')
-    if ($ExitCode -ne 0 -or $cleanup.Count -ne 1 -or $summary.Count -ne 1 -or
+    if ($null -eq $ExitCode -or $ExitCode -ne 0 -or $cleanup.Count -ne 1 -or $summary.Count -ne 1 -or
         $hostReadback.Count -ne 1 -or @($Stderr).Count -ne 0) {
         throw 'Probe exit, successful Present, WorkerW, or owned-window cleanup could not be verified.'
     }
@@ -61,11 +61,7 @@ if (-not $SelfTest -and (-not $RunLocal -or -not $ProbePath)) {
 }
 Add-Type -AssemblyName System.Drawing
 if (-not ('YuauyDesktopEvidence' -as [type])) {
-    Add-Type -Path (Join-Path $PSScriptRoot 'desktop-dcomp-evidence.cs') -ReferencedAssemblies System.Drawing
-}
-if ($SelfTest) {
-    & (Join-Path $PSScriptRoot 'desktop-dcomp-evidence.tests.ps1')
-    return
+    Add-Type -Path (Join-Path $PSScriptRoot 'desktop-dcomp-evidence.cs') -ReferencedAssemblies System.Drawing, System
 }
 
 if (-not $PSBoundParameters.ContainsKey('EvidenceRoot')) {
@@ -91,27 +87,28 @@ function Get-LocalPath([string] $Path) {
     return $full
 }
 
-function Start-Probe([string] $Stage, [string] $Arguments) {
-    Start-Process -FilePath $exe -ArgumentList $Arguments -WorkingDirectory $runDirectory -WindowStyle Hidden -PassThru `
-        -RedirectStandardOutput (Join-Path $runDirectory "$Stage.stdout.txt") `
-        -RedirectStandardError (Join-Path $runDirectory "$Stage.stderr.txt")
+function Start-Probe([string] $Exe, [string] $Directory, [string] $Stage, [string] $Arguments) {
+    return [YuauyEvidenceProcess]::new($Exe, $Arguments, $Directory, $Stage)
 }
 
-function Complete-Probe($Process, $DeadlineMs, $State) {
+function Complete-Probe($Run, $Clock, $DeadlineMs, $State) {
+    $process = $Run.Process
     try {
         $remaining = [Math]::Max(0, $DeadlineMs - $clock.ElapsedMilliseconds)
-        if (-not $Process.WaitForExit([int]$remaining)) {
+        if (-not $process.WaitForExit([int]$remaining)) {
             $State.TimedOut = $true
-            if (-not $Process.HasExited) {
-                try { $Process.Kill() } catch { if (-not $Process.HasExited) { throw } }
+            if (-not $process.HasExited) {
+                try { $process.Kill() } catch { if (-not $process.HasExited) { throw } }
             }
-            if (-not $Process.WaitForExit(2000)) { throw 'Timed-out probe process is still running.' }
-            throw 'Probe timed out. Normal cleanup is unverified.'
+            if (-not $process.WaitForExit(2000)) { throw 'Timed-out probe process is still running.' }
         }
     } finally {
-        $State.Exited = $Process.HasExited
+        $State.Exited = $process.HasExited
         $State.ExitObservedUtc = [DateTime]::UtcNow.ToString('o')
-        if ($State.Exited) { $State.ExitCode = $Process.ExitCode }
+        if ($State.Exited) { $State.ExitCode = $process.ExitCode }
+    }
+    try { $Run.Drain() } finally {
+        if ($State.TimedOut) { throw 'Probe timed out. Normal cleanup is unverified.' }
     }
 }
 
@@ -163,6 +160,11 @@ function Save-Sample([string] $Name, [string] $Phase, [bool] $ExpectLive) {
     }
 }
 
+if ($SelfTest) {
+    & (Join-Path $PSScriptRoot 'desktop-dcomp-evidence.tests.ps1')
+    return
+}
+
 $exe = Get-LocalPath $ProbePath
 if ([IO.Path]::GetFileName($exe) -ine 'probe_desktop_dcomp.exe' -or -not [IO.File]::Exists($exe)) {
     throw 'Select the already-built probe_desktop_dcomp.exe.'
@@ -180,6 +182,7 @@ $report = [ordered]@{
     OwnedWindowAbsentAfterExit = $null; ProbeCleanupConfirmed = $false; FinishedUtc = $null
 }
 $clock = [Diagnostics.Stopwatch]::StartNew()
+$attachment = $null
 $probe = $null
 $baseline = $null
 $liveWindows = @()
@@ -189,10 +192,10 @@ try {
     $report.ProbeSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
     $report.Inspection = @{ Pid = $null; TimedOut = $false; Exited = $false; ExitCode = $null; ExitObservedUtc = $null }
     $inspectDeadline = $clock.ElapsedMilliseconds + 5000
-    $inspection = Start-Probe 'inspect' '--inspect'
+    $inspection = Start-Probe $exe $runDirectory 'inspect' '--inspect'
     try {
-        $report.Inspection.Pid = $inspection.Id
-        Complete-Probe $inspection $inspectDeadline $report.Inspection
+        $report.Inspection.Pid = $inspection.Process.Id
+        Complete-Probe $inspection $clock $inspectDeadline $report.Inspection
     } finally { $inspection.Dispose() }
     Assert-ExistingWorkerW $report.Inspection.ExitCode (Get-Content -LiteralPath (Join-Path $runDirectory 'inspect.stdout.txt'))
 
@@ -206,7 +209,8 @@ try {
     $report.Probe = @{ Pid = $null; LaunchRequestedUtc = [DateTime]::UtcNow.ToString('o'); TimedOut = $false; Exited = $false; ExitCode = $null; ExitObservedUtc = $null }
     $launchMs = $clock.ElapsedMilliseconds
     $probeDeadline = $launchMs + 8000
-    $probe = Start-Probe 'probe' "--attach-modern --duration-ms $durationMs --require-existing-workerw"
+    $attachment = Start-Probe $exe $runDirectory 'probe' "--attach-modern --duration-ms $durationMs --require-existing-workerw"
+    $probe = $attachment.Process
     $report.Probe.Pid = $probe.Id
     $visible = $false
     while (-not $probe.HasExited -and $clock.ElapsedMilliseconds -lt $launchMs + 5000) {
@@ -226,9 +230,9 @@ try {
 } catch {
     $report.Reasons += $_.Exception.Message
 } finally {
-    if ($null -ne $probe) {
+    if ($null -ne $attachment) {
         try {
-            Complete-Probe $probe $probeDeadline $report.Probe
+            Complete-Probe $attachment $clock $probeDeadline $report.Probe
             $stdout = @(Get-Content -LiteralPath (Join-Path $runDirectory 'probe.stdout.txt'))
             $stderr = @(Get-Content -LiteralPath (Join-Path $runDirectory 'probe.stderr.txt'))
             Assert-ProbeCleanup $report.Probe.ExitCode $stdout $stderr
@@ -249,7 +253,7 @@ try {
             if ($report.Reasons.Count -eq 0) { $report.Result = 'ROI_MARKER_OBSERVED' }
         } catch {
             $report.Reasons += $_.Exception.Message
-        } finally { $probe.Dispose() }
+        } finally { $attachment.Dispose() }
     }
     if ($null -ne $baseline) { $baseline.Dispose() }
     $report.FinishedUtc = [DateTime]::UtcNow.ToString('o')

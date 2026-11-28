@@ -1,8 +1,77 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
+
+public sealed class YuauyEvidenceProcess : IDisposable
+{
+    public Process Process { get; private set; }
+    readonly FileStream stdoutLog, stderrLog;
+    readonly StreamReader stdout, stderr;
+    readonly Task stdoutCopy, stderrCopy;
+
+    public YuauyEvidenceProcess(string exe, string arguments, string directory, string stage)
+    {
+        Process = new Process();
+        Process.StartInfo = new ProcessStartInfo(exe, arguments)
+        {
+            WorkingDirectory = directory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        bool started = false;
+        try
+        {
+            stdoutLog = new FileStream(Path.Combine(directory, stage + ".stdout.txt"), FileMode.Create, FileAccess.Write, FileShare.Read);
+            stderrLog = new FileStream(Path.Combine(directory, stage + ".stderr.txt"), FileMode.Create, FileAccess.Write, FileShare.Read);
+            // Start keeps the CreateProcess handle even if the child exits immediately.
+            started = Process.Start();
+            if (!started) throw new InvalidOperationException("Could not start the probe process.");
+            stdout = Process.StandardOutput;
+            stderr = Process.StandardError;
+            stdoutCopy = stdout.BaseStream.CopyToAsync(stdoutLog);
+            stderrCopy = stderr.BaseStream.CopyToAsync(stderrLog);
+        }
+        catch
+        {
+            try
+            {
+                if (started && !Process.HasExited)
+                {
+                    try { Process.Kill(); }
+                    catch (InvalidOperationException) { if (!Process.HasExited) throw; }
+                    if (!Process.WaitForExit(2000))
+                        throw new InvalidOperationException("Probe process is still running after launch setup failed.");
+                }
+            }
+            finally { Dispose(); }
+            throw;
+        }
+    }
+
+    public void Drain()
+    {
+        if (!Task.WaitAll(new[] { stdoutCopy, stderrCopy }, 2000))
+            throw new InvalidOperationException("Probe output streams did not close after exit.");
+        stdoutLog.Dispose();
+        stderrLog.Dispose();
+    }
+
+    public void Dispose()
+    {
+        if (stdout != null) stdout.Dispose();
+        if (stderr != null) stderr.Dispose();
+        if (stdoutLog != null) stdoutLog.Dispose();
+        if (stderrLog != null) stderrLog.Dispose();
+        Process.Dispose();
+    }
+}
 
 // Read-only desktop observations and a screen-to-local-bitmap copy.
 public static class YuauyDesktopEvidence

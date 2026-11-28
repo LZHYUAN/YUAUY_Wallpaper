@@ -17,11 +17,11 @@ Each invocation writes a separate run directory under `rust/target/private-evide
 
 ## Fixture-only Windows test
 
-From `rust/`, this command compiles the helper locally and runs in-memory bitmap and output fixtures. It can run on Windows CI without starting a probe, capturing a desktop, or calling any Win32 desktop API.
+From `rust/`, this command compiles the helper locally and runs in-memory bitmap and output fixtures plus two short-lived `where.exe` processes. It can run on Windows CI without starting a probe, capturing a desktop, or calling any Win32 desktop API.
 
 ```powershell
 powershell.exe -NoProfile -NonInteractive -File .\scripts\desktop-dcomp-evidence.ps1 -SelfTest
 if ($LASTEXITCODE -ne 0) { throw 'DirectComposition evidence fixtures failed.' }
 ```
 
-The fixtures cover missing host evidence, baseline colors, identical baseline/live pixels, coverage below threshold, insufficient or duplicate samples, process liveness, cleanup and post-exit failures, and ambiguous color changes.
+The fixtures cover missing host evidence, baseline colors, identical baseline/live pixels, coverage below threshold, insufficient or duplicate samples, process liveness, cleanup and post-exit failures, and ambiguous color changes. The process fixtures verify redirected output and exit codes 0 and 1 after the child has exited. The evidence assertions also reject null exit codes.

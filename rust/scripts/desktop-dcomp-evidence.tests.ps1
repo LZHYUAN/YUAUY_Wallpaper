@@ -47,6 +47,8 @@ try {
     $count++
     Assert-Blocked 'WorkerW' { Assert-ExistingWorkerW 2 $inspect }
     $count++
+    Assert-Blocked 'WorkerW' { Assert-ExistingWorkerW $null $inspect }
+    $count++
 
     if ($same.ExactMarker -ne 40 -or $same.NewMarker -ne 0 -or $same.Changed -ne 0) {
         throw 'Baseline marker color was credited as a new marker.'
@@ -67,6 +69,8 @@ try {
     $count++
     Assert-Blocked 'cleanup' { Assert-ProbeCleanup 1 $stdout @() }
     $count++
+    Assert-Blocked 'cleanup' { Assert-ProbeCleanup $null $stdout @() }
+    $count++
     Assert-Blocked 'cleanup' { Assert-ProbeCleanup 0 $stdout @('CLEANUP_FAILED fixture') }
     $count++
     Assert-Blocked 'post-exit' { Assert-VisualEvidence $fixtures (@{ Phase = 'after'; LiveBefore = $false; LiveAfter = $false; Pixels = $new }) }
@@ -84,4 +88,41 @@ try {
     $baseline.Dispose()
 }
 
-Write-Output "Desktop DComp evidence self-test: $count passed (synthetic fixtures only)."
+$exe = Join-Path ([Environment]::SystemDirectory) 'where.exe'
+$runDirectory = Join-Path ([IO.Path]::GetTempPath()) ('dcomp-fixtures-' + [Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($runDirectory)
+try {
+    $present = Join-Path $runDirectory 'present.fixture'
+    [IO.File]::WriteAllText($present, 'fixture')
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($case in @(
+        @{ Stage = 'inspect'; Pattern = 'present.fixture'; ExitCode = 0 },
+        @{ Stage = 'probe'; Pattern = 'missing.fixture'; ExitCode = 1 }
+    )) {
+        $deadline = $clock.ElapsedMilliseconds + 5000
+        $state = @{ TimedOut = $false; Exited = $false; ExitCode = $null; ExitObservedUtc = $null }
+        $arguments = '/R "' + $runDirectory + '" ' + $case.Pattern
+        if ($case.ExitCode -ne 0) { $arguments = '/Q ' + $arguments }
+        $run = Start-Probe $exe $runDirectory $case.Stage $arguments
+        try {
+            # Exercise collection after a short-lived native process has already exited.
+            $alreadyExited = $run.Process.WaitForExit(5000)
+            Complete-Probe $run $clock $deadline $state
+            if (-not $alreadyExited -or -not $state.Exited -or $state.TimedOut -or
+                $null -eq $state.ExitCode -or $state.ExitCode -ne $case.ExitCode) {
+                throw "Expected exit code $($case.ExitCode) for $($case.Stage), got '$($state.ExitCode)'."
+            }
+            $stdoutLog = [IO.File]::ReadAllText((Join-Path $runDirectory "$($case.Stage).stdout.txt"))
+            $stderrLog = [IO.File]::ReadAllText((Join-Path $runDirectory "$($case.Stage).stderr.txt"))
+            if ($case.ExitCode -eq 0 -and [IO.Path]::GetFileName($stdoutLog.Trim()) -ine $case.Pattern) {
+                throw 'The successful process fixture did not capture the expected stdout.'
+            }
+            if ($stderrLog.Length -ne 0 -or ($case.ExitCode -ne 0 -and $stdoutLog.Length -ne 0)) {
+                throw 'The process fixture captured unexpected output.'
+            }
+            $count++
+        } finally { $run.Dispose() }
+    }
+} finally { [IO.Directory]::Delete($runDirectory, $true) }
+
+Write-Output "Desktop DComp evidence self-test: $count passed (fixtures only)."
