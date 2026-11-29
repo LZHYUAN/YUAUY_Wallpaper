@@ -2,6 +2,8 @@
 
 use crate::{app_state::AppCommand, desktop_host_gate::HostTopology};
 
+pub mod dcomp_diagnostic;
+
 /// The platform adapter owns all native operations. It may inspect the shell
 /// and create, verify, or release only its own surface.
 pub trait DesktopHostAdapter {
@@ -49,9 +51,9 @@ struct Attachment<S> {
     surface: S,
 }
 
-/// A caller-driven shell component. There are no timers, threads or native
-/// production adapters registered here. Explicit Quit reports cleanup errors;
-/// the surface's ownership guard provides cleanup on drop.
+/// A caller-driven shell component. The caller supplies the adapter and
+/// schedules commands. Explicit Quit reports cleanup errors, and the
+/// surface's ownership guard provides cleanup on drop.
 pub struct DesktopHost<A: DesktopHostAdapter> {
     attachment: Option<Attachment<A::Surface>>,
     adapter: A,
