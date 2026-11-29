@@ -45,6 +45,10 @@ impl SeededRandom {
             rng: StdRng::seed_from_u64(seed),
         }
     }
+
+    pub(crate) fn unit_draw(&mut self) -> f64 {
+        self.rng.random()
+    }
 }
 impl RandomIndex for SeededRandom {
     fn index(&mut self, exclusive_upper: NonZeroUsize) -> usize {

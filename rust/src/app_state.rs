@@ -1,8 +1,7 @@
 //! The serialized single-threaded application command reducer.
 //!
 //! It emits intents and performs NO Win32/IO/graphics action itself. The
-//! corresponding shell/scheduler adapters will interpret intents in later
-//! Spec Kit phases; normal C# animation equations remain outside this file.
+//! shared runtime interprets these intents through injected platform services.
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,3 +85,7 @@ impl AppState {
 
 mod image_recovery;
 pub use image_recovery::{ImageSourceEvent, ImageSourceStatus, NoImagesRecovery};
+
+mod queue_source;
+mod runtime;
+pub use runtime::{AppRuntime, AppServices, Displays};

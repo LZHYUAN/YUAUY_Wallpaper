@@ -167,19 +167,18 @@ impl Scheduler {
         sampler: &mut impl UtilizationSampler,
         images: &mut S,
     ) -> DeadlineOutcome<S::Image> {
-        let (Some(due), Some(availability)) = (self.next_due, self.idle_source) else {
+        if self.idle_source == Some(ImageAvailability::Empty) {
+            return self
+                .retry_empty(clock, images)
+                .map_or(DeadlineOutcome::NoWork, DeadlineOutcome::Rescanned);
+        }
+        let Some(due) = self.next_due else {
             return DeadlineOutcome::NoWork;
         };
         let started = clock.elapsed();
         if started < due {
             return DeadlineOutcome::NoWork;
         }
-        if availability == ImageAvailability::Empty {
-            let availability = images.rescan();
-            self.enter_idle(clock, availability);
-            return DeadlineOutcome::Rescanned(availability);
-        }
-
         if let Some(guard) = self.settings.guard {
             let sample = sampler.sample(guard.metric, SAMPLE_BUDGET);
             let decision_time = clock.elapsed();
@@ -212,6 +211,19 @@ impl Scheduler {
             self.enter_idle(clock, ImageAvailability::Empty);
             DeadlineOutcome::NoImages
         }
+    }
+
+    pub(crate) fn retry_empty(
+        &mut self,
+        clock: &impl MonotonicClock,
+        images: &mut impl ImageSource,
+    ) -> Option<ImageAvailability> {
+        if self.idle_source != Some(ImageAvailability::Empty) || clock.elapsed() < self.next_due? {
+            return None;
+        }
+        let availability = images.rescan();
+        self.enter_idle(clock, availability);
+        Some(availability)
     }
 
     fn arm_from(&mut self, now: Duration) {

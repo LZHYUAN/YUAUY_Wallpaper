@@ -56,6 +56,7 @@ impl<T> StartupComposition<T> {
                     delay,
                     destination,
                     entry_offset,
+                    jitter,
                 });
             }
         }
@@ -64,6 +65,10 @@ impl<T> StartupComposition<T> {
 
     pub fn monitors(&self) -> &[StartupMonitor<T>] {
         &self.monitors
+    }
+
+    pub(crate) fn into_monitors(self) -> Vec<StartupMonitor<T>> {
+        self.monitors
     }
 
     pub fn duration(&self) -> Duration {
@@ -86,6 +91,17 @@ pub struct StartupMonitor<T> {
 impl<T> StartupMonitor<T> {
     pub fn id(&self) -> &MonitorId {
         &self.id
+    }
+
+    pub(crate) fn main_image(&self) -> &T {
+        &self.main
+    }
+
+    pub(crate) fn relayout(&mut self, bounds: MonitorBounds) {
+        self.bounds = bounds;
+        for (index, slide) in self.slides.iter_mut().enumerate() {
+            (slide.destination, slide.entry_offset) = placement(bounds, index, slide.jitter);
+        }
     }
 
     pub fn slides(&self) -> &[StartupSlide<T>] {
@@ -140,6 +156,7 @@ pub struct StartupSlide<T> {
     /// Desktop-space [left, top, width, height].
     pub destination: [f64; 4],
     entry_offset: [f64; 2],
+    jitter: f64,
 }
 
 impl<T> StartupSlide<T> {

@@ -59,6 +59,10 @@ impl AnimationTimeline {
         true
     }
 
+    pub(crate) fn record_static_submit(&mut self, now: Duration) {
+        self.pacer.record_submit(now);
+    }
+
     pub fn next_deadline(&self) -> Option<Duration> {
         let active = self.active?;
         Some(

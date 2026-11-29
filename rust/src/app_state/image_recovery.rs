@@ -3,11 +3,13 @@
 use std::{num::NonZeroU64, path::PathBuf, time::Duration};
 
 use crate::{
-    error::AppError,
     image_queue::ImageQueue,
-    platform::{FileCatalog, RandomIndex},
+    platform::{FileCatalog, MonotonicClock, RandomIndex},
     render::image_decode::ImageDecoder,
+    scheduler::{ImageAvailability, Scheduler, SchedulerSettings},
 };
+
+use super::queue_source::QueueSource;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageSourceStatus {
@@ -32,19 +34,19 @@ pub enum ImageSourceEvent {
     ResumeIdle,
 }
 
+/// Compatibility adapter for standalone image recovery callers. The shared
+/// app uses its existing Scheduler and MonitorScenes directly.
 pub struct NoImagesRecovery<S> {
-    interval_seconds: NonZeroU64,
+    scheduler: Scheduler,
     status: ImageSourceStatus,
-    retry_at: Option<Duration>,
     scene: Option<S>,
 }
 
 impl<S> NoImagesRecovery<S> {
     pub fn new(interval_seconds: NonZeroU64) -> Self {
         Self {
-            interval_seconds,
+            scheduler: Scheduler::new(recovery_settings(interval_seconds)),
             status: ImageSourceStatus::Ready,
-            retry_at: None,
             scene: None,
         }
     }
@@ -54,7 +56,7 @@ impl<S> NoImagesRecovery<S> {
     }
 
     pub fn retry_at(&self) -> Option<Duration> {
-        self.retry_at
+        self.scheduler.next_deadline()
     }
 
     /// Record only a scene successfully presented by the compositor.
@@ -66,29 +68,28 @@ impl<S> NoImagesRecovery<S> {
         self.scene.as_ref()
     }
 
-    /// Call after the shared queue reports NoImages during startup or normal
-    /// playback, or to rearm the full interval when resuming an empty source.
     pub fn enter_empty(&mut self, now: Duration) -> ImageSourceEvent {
+        self.scheduler
+            .enter_idle(&At(now), ImageAvailability::Empty);
         self.status = ImageSourceStatus::NoImages;
-        self.retry_at = now.checked_add(Duration::from_secs(self.interval_seconds.get()));
         ImageSourceEvent::NoImages
     }
 
-    /// Route running empty-source ticks here before normal load scheduling.
-    /// A late tick performs one scan and starts a full interval from now.
     pub fn due<C: FileCatalog, D: ImageDecoder, R: RandomIndex>(
         &mut self,
         now: Duration,
         queue: &mut ImageQueue<C, D, R>,
     ) -> Option<ImageSourceEvent> {
-        if now < self.retry_at? {
-            return None;
-        }
-        Some(self.finish_probe(now, queue.retry_empty()))
+        let availability = self.scheduler.retry_empty(
+            &At(now),
+            &mut QueueSource {
+                queue,
+                reload_folders: None,
+            },
+        )?;
+        Some(self.finish_probe(now, availability))
     }
 
-    /// Apply validated image settings immediately, including while paused.
-    /// The lifecycle caller decides when to act on the returned event.
     pub fn reload<C: FileCatalog, D: ImageDecoder, R: RandomIndex>(
         &mut self,
         now: Duration,
@@ -96,20 +97,39 @@ impl<S> NoImagesRecovery<S> {
         folders: Vec<PathBuf>,
         queue: &mut ImageQueue<C, D, R>,
     ) -> ImageSourceEvent {
-        self.interval_seconds = interval_seconds;
-        self.finish_probe(now, queue.reload(folders))
+        let availability = self.scheduler.reload(
+            recovery_settings(interval_seconds),
+            &At(now),
+            &mut QueueSource {
+                queue,
+                reload_folders: Some(folders),
+            },
+        );
+        self.finish_probe(now, availability)
     }
 
-    fn finish_probe(&mut self, now: Duration, result: Result<(), AppError>) -> ImageSourceEvent {
-        if result.is_err() {
+    fn finish_probe(&mut self, now: Duration, availability: ImageAvailability) -> ImageSourceEvent {
+        if availability == ImageAvailability::Empty {
             return self.enter_empty(now);
         }
         self.status = ImageSourceStatus::Ready;
-        self.retry_at = None;
+        self.scheduler.suspend();
         if self.scene.is_some() {
             ImageSourceEvent::ResumeIdle
         } else {
             ImageSourceEvent::StartStartup
         }
+    }
+}
+
+fn recovery_settings(interval: NonZeroU64) -> SchedulerSettings {
+    SchedulerSettings::new(Duration::from_secs(interval.get()), None).unwrap()
+}
+
+struct At(Duration);
+
+impl MonotonicClock for At {
+    fn elapsed(&self) -> Duration {
+        self.0
     }
 }

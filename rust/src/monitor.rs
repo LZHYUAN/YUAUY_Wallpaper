@@ -194,6 +194,14 @@ impl<T> MonitorScenes<T> {
         self.scenes.get(id)
     }
 
+    pub(crate) fn get_mut(&mut self, id: &MonitorId) -> Option<&mut T> {
+        self.scenes.get_mut(id)
+    }
+
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.scenes.values_mut()
+    }
+
     /// Commit a successfully composed scene for the selected output.
     pub fn replace(&mut self, id: &MonitorId, scene: T) -> Result<Option<T>, MonitorError> {
         if !self
