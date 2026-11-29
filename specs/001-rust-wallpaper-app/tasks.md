@@ -63,6 +63,10 @@ T006 remains **PARTIAL** after the native availability inventory, with installed
 
 ---
 
+**Development completion audit (2026-11-29).** T020–T077 checkmarks identify implemented/tested development-scope tasks, not integrated desktop or release acceptance. The scoped evidence and remaining requirements are listed in [T020–T077 audit](evidence/t020-t077-development-audit.md). T046 tests are in `rust/tests/app_orchestration.rs` rather than a duplicate `startup_load_bypass.rs`. Existing historical foundation and release requirements are unchanged.
+
+---
+
 ## Phase 3: User Story 5 — Shared Non-Repeating Image Source (Priority: P1)
 
 **Goal**: A single global queue shared by all monitors and both animation modes, with one visit per file per cycle, folder rescan only at cycle boundaries, and a tray-visible no-images state.
@@ -71,20 +75,20 @@ T006 remains **PARTIAL** after the native availability inventory, with installed
 
 ### Tests — write before implementation
 
-- [ ] T020 [P] [US5] Add red tests for 1/3/11/22-image global no-repeat shuffle cycles, single-image rollover, RNG determinism and shared two-monitor image claims in `rust/tests/image_queue_cycle.rs`.
-- [ ] T021 [P] [US5] Add red tests for mid-cycle file additions/removals, scan-on-rollover only, unsupported JPG/JPEG/JFIF/PNG extensions, decode failures and bounded skip behavior in `rust/tests/image_queue_filesystem.rs`.
-- [ ] T022 [P] [US5] Add red tests for zero images: zero decode/render/GPU reads, tray `沒有圖片` status model, one scan per due tick, user reload immediate scan and retained last scene in `rust/tests/no_images_recovery.rs`.
+- [X] T020 [P] [US5] Add red tests for 1/3/11/22-image global no-repeat shuffle cycles, single-image rollover, RNG determinism and shared two-monitor image claims in `rust/tests/image_queue_cycle.rs`.
+- [X] T021 [P] [US5] Add red tests for mid-cycle file additions/removals, scan-on-rollover only, unsupported JPG/JPEG/JFIF/PNG extensions, decode failures and bounded skip behavior in `rust/tests/image_queue_filesystem.rs`.
+- [X] T022 [P] [US5] Add red tests for zero images: zero decode/render/GPU reads, tray `沒有圖片` status model, one scan per due tick, user reload immediate scan and retained last scene in `rust/tests/no_images_recovery.rs`.
 
 ### Implementation
 
-- [ ] T023 [P] [US5] Define image candidate/path identity, cycle snapshot, cursor, RNG state and a `NoImages` result contract in `rust/src/image_queue.rs`, guaranteeing one path claim per shuffled cycle across all monitors.
-- [ ] T024 [US5] Implement one scan of configured nonrecursive image folders with case-insensitive JPG/JPEG/JFIF/PNG filtering and path deduplication in `rust/src/image_queue.rs`, using read-only file operations and tolerating invalid directories.
-- [ ] T025 [US5] Implement deterministic seeded shuffle-without-replacement, serialize simultaneous image requests and roll over only after exhausting the current cycle in `rust/src/image_queue.rs`; never implement a per-monitor picker.
-- [ ] T026 [US5] Implement new directory scan and fresh shuffled order only on cycle exhaustion or explicit settings reload in `rust/src/image_queue.rs`, safely handling removed/corrupted candidates without unbounded retries.
-- [ ] T027 [P] [US5] Build a Windows WIC decoder facade that rejects unreadable/invalid image bytes, preserves original dimensions and isolates decode from queue sequencing in `rust/src/render/image_decode.rs`.
-- [ ] T028 [US5] Implement the no-images status/event contract and one normal-deadline rescan with no load measurement in `rust/src/app_state.rs`, using the queue API; keep OS tray status plumbing for US3.
-- [ ] T029 [US5] Integrate the image queue with a recording/mock compositor and prove one available image can supply eleven startup claims across completed cycles in `rust/tests/image_queue_cycle.rs`.
-- [ ] T030 [US5] Run the US5 test files and save PASS/FAIL evidence, image counts, scan counts and outstanding decode issues to `specs/001-rust-wallpaper-app/evidence/us5-images.md`; do not mark the story complete if empty sources induce repeated work.
+- [X] T023 [P] [US5] Define image candidate/path identity, cycle snapshot, cursor, RNG state and a `NoImages` result contract in `rust/src/image_queue.rs`, guaranteeing one path claim per shuffled cycle across all monitors.
+- [X] T024 [US5] Implement one scan of configured nonrecursive image folders with case-insensitive JPG/JPEG/JFIF/PNG filtering and path deduplication in `rust/src/image_queue.rs`, using read-only file operations and tolerating invalid directories.
+- [X] T025 [US5] Implement deterministic seeded shuffle-without-replacement, serialize simultaneous image requests and roll over only after exhausting the current cycle in `rust/src/image_queue.rs`; never implement a per-monitor picker.
+- [X] T026 [US5] Implement new directory scan and fresh shuffled order only on cycle exhaustion or explicit settings reload in `rust/src/image_queue.rs`, safely handling removed/corrupted candidates without unbounded retries.
+- [X] T027 [P] [US5] Build a Windows WIC decoder facade that rejects unreadable/invalid image bytes, preserves original dimensions and isolates decode from queue sequencing in `rust/src/render/image_decode.rs`.
+- [X] T028 [US5] Implement the no-images status/event contract and one normal-deadline rescan with no load measurement in `rust/src/app_state.rs`, using the queue API; keep OS tray status plumbing for US3.
+- [X] T029 [US5] Integrate the image queue with a recording/mock compositor and prove one available image can supply eleven startup claims across completed cycles in `rust/tests/image_queue_cycle.rs`.
+- [X] T030 [US5] Run the US5 test files and save PASS/FAIL evidence, image counts, scan counts and outstanding decode issues to `specs/001-rust-wallpaper-app/evidence/us5-images.md`; do not mark the story complete if empty sources induce repeated work.
 
 **Checkpoint**: The image provider and empty-recovery state are independently testable without a GPU or tray UI. Later phases may use them but must not duplicate their selection code.
 
@@ -98,22 +102,22 @@ T006 remains **PARTIAL** after the native availability inventory, with installed
 
 ### Tests — write before implementation
 
-- [ ] T031 [P] [US1] Add red golden-vector tests for all original `MathF.Cosh` curves, time thresholds 0.25/0.5/0.75, phase alpha/rotation/translation/scale, integer truncation and 40ms-era time-scale parity in `rust/tests/animation_golden.rs`, reading `rust/tests/fixtures/legacy_reference.json`.
-- [ ] T032 [P] [US1] Add red deterministic monitor-area weighted selection, negative desktop coordinate, unequal DPI/resolution and retained per-monitor image-state tests in `rust/tests/monitor_selection.rs`.
+- [X] T031 [P] [US1] Add red golden-vector tests for all original `MathF.Cosh` curves, time thresholds 0.25/0.5/0.75, phase alpha/rotation/translation/scale, integer truncation and 40ms-era time-scale parity in `rust/tests/animation_golden.rs`, reading `rust/tests/fixtures/legacy_reference.json`.
+- [X] T032 [P] [US1] Add red deterministic monitor-area weighted selection, negative desktop coordinate, unequal DPI/resolution and retained per-monitor image-state tests in `rust/tests/monitor_selection.rs`.
 - [ ] T033 [P] [US1] Add Windows-only red integration tests for desktop-window layering, WARP frame output, Explorer restart and display-change recreation in `rust/tests/windows_integration.rs`; tag external/hardware assumptions explicitly.
-- [ ] T034 [P] [US1] Add red FPS-cap timing tests for `min(refresh_hz, max_fps)` with default 120, config updates (60,120,240), no idle frames, and unchanged animation duration at 60/120/144/240Hz in `rust/tests/vsync_pacing.rs`.
+- [X] T034 [P] [US1] Add red FPS-cap timing tests for `min(refresh_hz, max_fps)` with default 120, config updates (60,120,240), no idle frames, and unchanged animation duration at 60/120/144/240Hz in `rust/tests/vsync_pacing.rs`.
 
 ### Implementation
 
-- [ ] T035 [US1] Port the *exact* current `master` equations, phase boundaries and time progression mapping into pure `rust/src/animation/legacy_math.rs`, using elapsed-time updates only to decouple animation length from number of VSynced frames, never changing the curve functions.
-- [ ] T036 [US1] Implement original monitor-area weighted random target selection and per-monitor last-picture state in `rust/src/monitor.rs`, proving deterministic equality with C# reference cases.
+- [X] T035 [US1] Port the *exact* current `master` equations, phase boundaries and time progression mapping into pure `rust/src/animation/legacy_math.rs`, using elapsed-time updates only to decouple animation length from number of VSynced frames, never changing the curve functions.
+- [X] T036 [US1] Implement original monitor-area weighted random target selection and per-monitor last-picture state in `rust/src/monitor.rs`, proving deterministic equality with C# reference cases.
 - [ ] T037 [US1] Implement WorkerW attachment and desktop icon layering with Explorer restart and correct shutdown in `rust/src/shell.rs`, based on the verified T009 probe rather than hard-coded undocumented assumptions.
-- [ ] T038 [US1] Implement D3D11 hardware/WARP device and swapchain management, resource release, device loss and color/alpha compatibility in `rust/src/render/d3d11.rs` and `rust/src/render/swapchain.rs`.
-- [ ] T039 [US1] Implement image texture upload, white borders, placement, masked layers, rotation, scaling and alpha blending faithful to `master` in `rust/src/render/d3d11.rs` and `rust/src/render/image_decode.rs`.
-- [ ] T040 [US1] Implement monotonic animation progress and an on-demand rendering loop that stops after transitions while preserving a static desktop image in `rust/src/animation/mod.rs` and `rust/src/app_state.rs`.
-- [ ] T041 [US1] Implement active-frame VSync presentation with a monotonic `max_fps` limiter (default 120), sleeping/awaiting eligible frames rather than busy spinning or drawing skipped frames, in `rust/src/render/swapchain.rs`; never force 144/240Hz devices to render above configured max_fps.
+- [X] T038 [US1] Implement D3D11 hardware/WARP device and swapchain management, resource release, device loss and color/alpha compatibility in `rust/src/render/d3d11.rs` and `rust/src/render/swapchain.rs`.
+- [X] T039 [US1] Implement image texture upload, white borders, placement, masked layers, rotation, scaling and alpha blending faithful to `master` in `rust/src/render/d3d11.rs` and `rust/src/render/image_decode.rs`.
+- [X] T040 [US1] Implement monotonic animation progress and an on-demand rendering loop that stops after transitions while preserving a static desktop image in `rust/src/animation/mod.rs` and `rust/src/app_state.rs`.
+- [X] T041 [US1] Implement active-frame VSync presentation with a monotonic `max_fps` limiter (default 120), sleeping/awaiting eligible frames rather than busy spinning or drawing skipped frames, in `rust/src/render/swapchain.rs`; never force 144/240Hz devices to render above configured max_fps.
 - [ ] T042 [US1] Handle display add/remove, mixed-rate screens, negative origins, per-monitor surface regeneration and shell reattachment without reselection or unexpected animation in `rust/src/monitor.rs` and `rust/src/shell.rs`.
-- [ ] T043 [US1] Connect the queue, unchanged ordinary transition math and Windows renderer into a standalone testable slideshow command path in `rust/src/app_state.rs` and `rust/src/main.rs`, without inventing a continuous frame loop.
+- [X] T043 [US1] Connect the queue, unchanged ordinary transition math and Windows renderer into a standalone testable slideshow command path in `rust/src/app_state.rs` and `rust/src/main.rs`, without inventing a continuous frame loop.
 - [ ] T044 [US1] Execute parity tests and WindowsEnv WARP desktop smoke checks, record actual 60/120/144/240Hz availability, achieved rates, known GDI+/D3D differences and limitations in `specs/001-rust-wallpaper-app/evidence/us1-render.md`.
 
 **Checkpoint — first MVP**: A Rust desktop wallpaper can show and transition real local photos with preserved normal animation/multi-monitor behavior, with bounded VSynced FPS; physical GPU visual parity remains a release gate, not a claim of current completion.
@@ -128,16 +132,16 @@ T006 remains **PARTIAL** after the native availability inventory, with installed
 
 ### Tests — write before implementation
 
-- [ ] T045 [P] [US2] Add red tests for each monitor's main-first ordering, exactly ten background images behind it, overlapping randomized start times and deterministic seeded positioning in `rust/tests/startup_composition.rs`.
-- [ ] T046 [P] [US2] Add red tests for 1/2-screen counts (11/22), a single valid folder image across queue rollovers, 100%-usage startup still running with zero sampler invocations in `rust/tests/startup_load_bypass.rs`.
+- [X] T045 [P] [US2] Add red tests for each monitor's main-first ordering, exactly ten background images behind it, overlapping randomized start times and deterministic seeded positioning in `rust/tests/startup_composition.rs`.
+- [X] T046 [P] [US2] Add red tests for 1/2-screen counts (11/22), a single valid folder image across queue rollovers, 100%-usage startup still running with zero sampler invocations in `rust/tests/startup_load_bypass.rs`.
 
 ### Implementation
 
-- [ ] T047 [P] [US2] Define per-monitor startup objects (main layer, background layers, randomized delay, motion, depth and completion state) in `rust/src/animation/startup.rs` independently from `legacy_math.rs`.
-- [ ] T048 [US2] Claim one main plus exactly ten background entries per active monitor through the **single** shared `rust/src/image_queue.rs` API in `rust/src/animation/startup.rs`, allowing repeat only across exhausted cycles.
-- [ ] T049 [US2] Implement main image display before background animations and ten overlapping randomized slide-in schedules, always beneath that monitor's main layer, in `rust/src/animation/startup.rs`.
-- [ ] T050 [US2] Integrate startup sprites with the existing D3D11 renderer and `max_fps`-limited VSync presentation, without touching ordinary slideshow math, in `rust/src/render/d3d11.rs` and `rust/src/animation/startup.rs`.
-- [ ] T051 [US2] Bypass any usage-sampler call through the complete startup state, then end at a static composed wallpaper and schedule the first normal slideshow deadline in `rust/src/app_state.rs`.
+- [X] T047 [P] [US2] Define per-monitor startup objects (main layer, background layers, randomized delay, motion, depth and completion state) in `rust/src/animation/startup.rs` independently from `legacy_math.rs`.
+- [X] T048 [US2] Claim one main plus exactly ten background entries per active monitor through the **single** shared `rust/src/image_queue.rs` API in `rust/src/animation/startup.rs`, allowing repeat only across exhausted cycles.
+- [X] T049 [US2] Implement main image display before background animations and ten overlapping randomized slide-in schedules, always beneath that monitor's main layer, in `rust/src/animation/startup.rs`.
+- [X] T050 [US2] Integrate startup sprites with the existing D3D11 renderer and `max_fps`-limited VSync presentation, without touching ordinary slideshow math, in `rust/src/render/d3d11.rs` and `rust/src/animation/startup.rs`.
+- [X] T051 [US2] Bypass any usage-sampler call through the complete startup state, then end at a static composed wallpaper and schedule the first normal slideshow deadline in `rust/src/app_state.rs`.
 - [ ] T052 [US2] Handle image availability transitions before/after startup and shell reinitialization without rereading GPU or rerunning startup unnecessarily in `rust/src/app_state.rs`.
 - [ ] T053 [US2] Run WindowsEnv startup with a deterministic sample set and capture single/multimonitor simulation screenshots and CPU/WARP limitations in `specs/001-rust-wallpaper-app/evidence/us2-startup.md`.
 - [ ] T054 [US2] Mark the opening-scene implementation checkpoint against FR-017～FR-021 and SC-008/009/011 in `specs/001-rust-wallpaper-app/evidence/us2-startup.md`, confirming no change to `rust/src/animation/legacy_math.rs` golden outputs.
@@ -154,17 +158,17 @@ T006 remains **PARTIAL** after the native availability inventory, with installed
 
 ### Tests — write before implementation
 
-- [ ] T055 [P] [US3] Add red YAML parser/default tests for 30s, one 60% threshold, `max_fps=120`, positive FPS/interval validation and rejection of obsolete `pause_at_percent`/`resume_at_percent` or unexpected keys in `rust/tests/config_contract.rs`.
-- [ ] T056 [P] [US3] Add red transactional YAML reload tests for invalid files, Unicode Windows folder paths, no-image recovery and immediate `max_fps` effect on subsequent active frames in `rust/tests/config_reload.rs`.
-- [ ] T057 [P] [US3] Add red mock-registry tests for checked/unchecked Run value state, immediate write/delete and read-back, access denied, moved path, idempotence and no unrelated value mutations in `rust/tests/autostart_registry.rs`.
+- [X] T055 [P] [US3] Add red YAML parser/default tests for 30s, one 60% threshold, `max_fps=120`, positive FPS/interval validation and rejection of obsolete `pause_at_percent`/`resume_at_percent` or unexpected keys in `rust/tests/config_contract.rs`.
+- [X] T056 [P] [US3] Add red transactional YAML reload tests for invalid files, Unicode Windows folder paths, no-image recovery and immediate `max_fps` effect on subsequent active frames in `rust/tests/config_reload.rs`.
+- [X] T057 [P] [US3] Add red mock-registry tests for checked/unchecked Run value state, immediate write/delete and read-back, access denied, moved path, idempotence and no unrelated value mutations in `rust/tests/autostart_registry.rs`.
 
 ### Implementation
 
-- [ ] T058 [US3] Implement typed `WallpaperSettings` YAML parser and single-threshold/positive-FPS validation with explicit defaults in `rust/src/settings.rs`, following `specs/001-rust-wallpaper-app/contracts/config-schema.md`.
-- [ ] T059 [US3] Implement validated atomic YAML reload (preserve last valid configuration, handle new folders and apply `max_fps` to future active frames) in `rust/src/settings.rs` and `rust/src/app_state.rs`.
-- [ ] T060 [US3] Implement Traditional Chinese Win32 tray icon, status tooltip, hidden message-window menu dispatch and Explorer restart tray re-registration in `rust/src/tray.rs`.
-- [ ] T061 [US3] Wire `沒有圖片`, paused, running, unknown load and configuration error states to the tray without repeated warning dialogs in `rust/src/tray.rs` and `rust/src/app_state.rs`.
-- [ ] T062 [US3] Implement Open YAML, Reload, Pause, Resume and Quit menu actions with graceful render resources cleanup in `rust/src/tray.rs` and `rust/src/main.rs`.
+- [X] T058 [US3] Implement typed `WallpaperSettings` YAML parser and single-threshold/positive-FPS validation with explicit defaults in `rust/src/settings.rs`, following `specs/001-rust-wallpaper-app/contracts/config-schema.md`.
+- [X] T059 [US3] Implement validated atomic YAML reload (preserve last valid configuration, handle new folders and apply `max_fps` to future active frames) in `rust/src/settings.rs` and `rust/src/app_state.rs`.
+- [X] T060 [US3] Implement Traditional Chinese Win32 tray icon, status tooltip, hidden message-window menu dispatch and Explorer restart tray re-registration in `rust/src/tray.rs`.
+- [X] T061 [US3] Wire `沒有圖片`, paused, running, unknown load and configuration error states to the tray without repeated warning dialogs in `rust/src/tray.rs` and `rust/src/app_state.rs`.
+- [X] T062 [US3] Implement Open YAML, Reload, Pause, Resume and Quit menu actions with graceful render resources cleanup in `rust/src/tray.rs` and `rust/src/main.rs`.
 - [ ] T063 [US3] Implement **current-user only** `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` registration (one app-owned value, quoted exe path), immediate menu-click write/delete, read-back and safe error reporting in `rust/src/autostart.rs` and `rust/src/tray.rs`; do not store this OS state in YAML.
 - [ ] T064 [US3] Implement safe single-instance startup behavior and no duplicate wallpaper surfaces on Windows sign-in relaunch in `rust/src/main.rs` and `rust/src/app_state.rs`.
 - [ ] T065 [US3] Verify tray with WindowsEnv, including status display, 30/60/120 defaults, YAML hot reload and no-picture error, recording screenshots/logs in `specs/001-rust-wallpaper-app/evidence/us3-tray.md`.
@@ -182,19 +186,19 @@ T006 remains **PARTIAL** after the native availability inventory, with installed
 
 ### Tests — write before implementation
 
-- [ ] T067 [P] [US4] Add red virtual-clock tests for the single YAML threshold (59.9 allow, 60 skip, 60.1 skip), three consecutive high skips, full 30s/default or overridden interval, no hysteresis and no catch-up in `rust/tests/scheduler_load.rs`.
-- [ ] T068 [P] [US4] Add red tests for zero sampler calls in idle/first startup/no-images, load sample before image claim, single short bounded due-time measurement, and malformed/unknown reading in `rust/tests/scheduler_idle.rs`.
-- [ ] T069 [P] [US4] Add red tests for no-image one-rescan-per-slideshow-tick, manual reload rescan and recovery without a directory watcher in `rust/tests/scheduler_empty.rs`.
+- [X] T067 [P] [US4] Add red virtual-clock tests for the single YAML threshold (59.9 allow, 60 skip, 60.1 skip), three consecutive high skips, full 30s/default or overridden interval, no hysteresis and no catch-up in `rust/tests/scheduler_load.rs`.
+- [X] T068 [P] [US4] Add red tests for zero sampler calls in idle/first startup/no-images, load sample before image claim, single short bounded due-time measurement, and malformed/unknown reading in `rust/tests/scheduler_idle.rs`.
+- [X] T069 [P] [US4] Add red tests for no-image one-rescan-per-slideshow-tick, manual reload rescan and recovery without a directory watcher in `rust/tests/scheduler_empty.rs`.
 
 ### Implementation
 
-- [ ] T070 [US4] Define `UsageSample::{Percent,Unknown}` and a one-shot `UtilizationSampler` contract in `rust/src/usage.rs`, requiring whole-system GPU on real hardware and whole-system CPU in WindowsEnv; never treat missing hardware as 0%.
-- [ ] T071 [P] [US4] Implement short bounded whole-system CPU usage measurement for the test/fallback mode in `rust/src/usage.rs`, with no ongoing monitor, worker or calibration history.
-- [ ] T072 [US4] Implement best-effort short bounded whole-system GPU usage detection, clearly documenting counter/adapter choice and `Unknown` failures in `rust/src/usage.rs`, using findings from `specs/001-rust-wallpaper-app/evidence/load-probe.md` rather than pretending WARP validates real GPU usage.
-- [ ] T073 [US4] Implement normal-deadline transition ordering in `rust/src/scheduler.rs`: timer expiration → one load read → threshold comparison → *only if allowed* claim/decode image → existing normal animation; do not sample at startup or while idle.
-- [ ] T074 [US4] Implement skip handling in `rust/src/scheduler.rs` with `next_due=decision_time+slideshow_interval`, retaining existing wallpaper, no shorter retry, no queue advance, no stored high/low hysteresis state.
-- [ ] T075 [US4] Implement unknown-sample handling in `rust/src/scheduler.rs` and `rust/src/diagnostics.rs` as an explicit conservative single skip-and-retry policy (technical proposal subject to Windows integration review), not as zero or a rapid loop.
-- [ ] T076 [US4] Integrate the scheduler with shared image queue, tray pause, empty-source recovery and active render lifecycle in `rust/src/app_state.rs`, ensuring no independent sampling timer is created.
+- [X] T070 [US4] Define `UsageSample::{Percent,Unknown}` and a one-shot `UtilizationSampler` contract in `rust/src/usage.rs`, requiring whole-system GPU on real hardware and whole-system CPU in WindowsEnv; never treat missing hardware as 0%.
+- [X] T071 [P] [US4] Implement short bounded whole-system CPU usage measurement for the test/fallback mode in `rust/src/usage.rs`, with no ongoing monitor, worker or calibration history.
+- [X] T072 [US4] Implement best-effort short bounded whole-system GPU usage detection, clearly documenting counter/adapter choice and `Unknown` failures in `rust/src/usage.rs`, using findings from `specs/001-rust-wallpaper-app/evidence/load-probe.md` rather than pretending WARP validates real GPU usage.
+- [X] T073 [US4] Implement normal-deadline transition ordering in `rust/src/scheduler.rs`: timer expiration → one load read → threshold comparison → *only if allowed* claim/decode image → existing normal animation; do not sample at startup or while idle.
+- [X] T074 [US4] Implement skip handling in `rust/src/scheduler.rs` with `next_due=decision_time+slideshow_interval`, retaining existing wallpaper, no shorter retry, no queue advance, no stored high/low hysteresis state.
+- [X] T075 [US4] Implement unknown-sample handling in `rust/src/scheduler.rs` and `rust/src/diagnostics.rs` as an explicit conservative single skip-and-retry policy (technical proposal subject to Windows integration review), not as zero or a rapid loop.
+- [X] T076 [US4] Integrate the scheduler with shared image queue, tray pause, empty-source recovery and active render lifecycle in `rust/src/app_state.rs`, ensuring no independent sampling timer is created.
 - [ ] T077 [US4] Run deterministic and WindowsEnv CPU-mode scheduling acceptance tests, log actual call counts, sample latency, thresholds and limitations in `specs/001-rust-wallpaper-app/evidence/us4-load.md`.
 
 **Checkpoint**: Normal slideshow starts only after an authorized deadline load check and preserves image selection, FPS capping and math; no background monitoring is active.
