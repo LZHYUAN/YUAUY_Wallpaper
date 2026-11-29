@@ -7,12 +7,24 @@ param(
     [Parameter(ParameterSetName = 'Local')]
     [Parameter(ParameterSetName = 'Rdp')][string] $EvidenceRoot,
     [Parameter(Mandatory, ParameterSetName = 'Inventory')][switch] $InventoryBlockers,
+    [Parameter(ParameterSetName = 'Local')]
+    [Parameter(ParameterSetName = 'Inventory')][switch] $ExperimentalIgnoreCuaOverlay,
     [Parameter(Mandatory, ParameterSetName = 'SelfTest')][switch] $SelfTest
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $durationMs = 3000
+$experimentalCuaResult = 'EXPERIMENTAL_CUA_OVERLAY_UNVERIFIED'
+
+function Set-RenderResult($Report, [bool] $ChecksPassed, [bool] $Experimental) {
+    if ($Experimental) {
+        $Report.Result = $experimentalCuaResult
+        $Report.DiagnosticOutcome = if ($ChecksPassed) { 'CHECKS_PASSED' } else { 'BLOCKED' }
+    } elseif ($ChecksPassed) {
+        $Report.Result = 'ROI_MARKER_OBSERVED'
+    }
+}
 
 function Assert-ExistingWorkerW($ExitCode, $Lines) {
     if ($null -eq $ExitCode -or $ExitCode -ne 0 -or @(@($Lines) -cmatch '^INSPECT_ONLY .*\battach_eligible=true .*\bworkerw_eligible=true composition=NOT_RUN\b').Count -ne 1) {
@@ -69,16 +81,34 @@ if (-not ('YuauyDesktopEvidence' -as [type])) {
     Add-Type -Path (Join-Path $PSScriptRoot 'desktop-dcomp-evidence.cs') -ReferencedAssemblies System.Drawing, System
 }
 
+$excludedCuaOverlays = $null
+if ($ExperimentalIgnoreCuaOverlay) {
+    $excludedCuaOverlays = [System.Collections.Generic.List[YuauyDesktopEvidence+Blocker]]::new()
+}
+
 if ($InventoryBlockers) {
     try {
-        $inventory = [YuauyDesktopEvidence]::InventoryBlockers()
-        ConvertTo-Json -InputObject $inventory -Depth 5
+        $inventory = [YuauyDesktopEvidence]::InventoryBlockers($excludedCuaOverlays)
+        if ($ExperimentalIgnoreCuaOverlay) {
+            ConvertTo-Json -InputObject ([ordered]@{
+                Result = $experimentalCuaResult; DiagnosticOutcome = $inventory.Result
+                ExcludedCuaOverlays = $excludedCuaOverlays; Inventory = $inventory
+            }) -Depth 6
+        } else {
+            ConvertTo-Json -InputObject $inventory -Depth 5
+        }
     } catch {
-        $reason = $_.Exception.GetBaseException().Message
-        ConvertTo-Json -InputObject ([ordered]@{ Result = 'BLOCKED'; Reason = $reason })
+        $failure = [ordered]@{ Result = 'BLOCKED'; Reason = $_.Exception.GetBaseException().Message }
+        if ($ExperimentalIgnoreCuaOverlay) {
+            $failure.Result = $experimentalCuaResult
+            $failure.DiagnosticOutcome = 'BLOCKED'
+            $failure.ExcludedCuaOverlays = $excludedCuaOverlays
+        }
+        ConvertTo-Json -InputObject $failure -Depth 5
         exit 2
     }
     if ($inventory.Result -eq 'NO_FIT') { exit 2 }
+    if ($ExperimentalIgnoreCuaOverlay) { exit 3 }
     return
 }
 
@@ -142,7 +172,7 @@ function Assert-SameDesktop($Expected, $Observation) {
 
 function Save-Sample([string] $Name, [string] $Phase, [bool] $ExpectLive) {
     $pidToCheck = if ($ExpectLive) { $probe.Id } else { 0 }
-    $before = [YuauyDesktopEvidence]::Observe($pidToCheck, $rdp, $desktop)
+    $before = [YuauyDesktopEvidence]::Observe($pidToCheck, $rdp, $desktop, $excludedCuaOverlays)
     Assert-SameDesktop $desktop $before
     $liveBefore = $null -ne $probe -and -not $probe.HasExited
     if ($liveBefore -ne $ExpectLive) { throw "Unexpected probe process state before $Name." }
@@ -153,7 +183,7 @@ function Save-Sample([string] $Name, [string] $Phase, [bool] $ExpectLive) {
     try {
         $end = $clock.Elapsed.TotalMilliseconds
         $utcEnd = [DateTime]::UtcNow.ToString('o')
-        $after = [YuauyDesktopEvidence]::Observe($pidToCheck, $rdp, $desktop)
+        $after = [YuauyDesktopEvidence]::Observe($pidToCheck, $rdp, $desktop, $excludedCuaOverlays)
         $liveAfter = $null -ne $probe -and -not $probe.HasExited
         Assert-SameDesktop $desktop $after
         if ($liveAfter -ne $ExpectLive -or $before.ProbeWindow -ne $after.ProbeWindow) {
@@ -205,6 +235,8 @@ $report = [ordered]@{
     OwnedWindowAbsentAfterExit = $null; ProbeCleanupConfirmed = $false; FinishedUtc = $null
 }
 if ($rdp) { $report.SessionMode = 'RDP_DIAGNOSTIC' }
+if ($ExperimentalIgnoreCuaOverlay) { $report.ExcludedCuaOverlays = $excludedCuaOverlays }
+$checksPassed = $false
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $attachment = $null
 $probe = $null
@@ -228,14 +260,14 @@ try {
     Assert-ExistingWorkerW $report.Inspection.ExitCode (Get-Content -LiteralPath (Join-Path $runDirectory 'inspect.stdout.txt'))
 
     if (-not $rdp) {
-        $desktop = [YuauyDesktopEvidence]::SelectDesktop($rdp)
+        $desktop = [YuauyDesktopEvidence]::SelectDesktop($rdp, $excludedCuaOverlays)
         $report.Desktop = $desktop | Select-Object Topology, ProbeWindow, X, Y, Width, Height, ClientX, ClientY
     }
     $baseline = Save-Sample 'before-1' 'before' $false
     Start-Sleep -Milliseconds 250
     $control = Save-Sample 'before-2' 'before' $false
     if ($control.Pixels.Changed -ne 0) { throw 'ROI baseline is unstable.' }
-    Assert-SameDesktop $desktop ([YuauyDesktopEvidence]::Observe(0, $rdp, $desktop))
+    Assert-SameDesktop $desktop ([YuauyDesktopEvidence]::Observe(0, $rdp, $desktop, $excludedCuaOverlays))
 
     $report.Probe = @{ Pid = $null; LaunchRequestedUtc = [DateTime]::UtcNow.ToString('o'); TimedOut = $false; Exited = $false; ExitCode = $null; ExitObservedUtc = $null }
     $launchMs = $clock.ElapsedMilliseconds
@@ -271,7 +303,7 @@ try {
             $report.ProbeCleanupConfirmed = $true
 
             # Verify named child absence even if no live frame could be scored.
-            Assert-SameDesktop $desktop ([YuauyDesktopEvidence]::Observe(0, $rdp, $desktop))
+            Assert-SameDesktop $desktop ([YuauyDesktopEvidence]::Observe(0, $rdp, $desktop, $excludedCuaOverlays))
             $report.OwnedWindowAbsentAfterExit = $true
             foreach ($window in $liveWindows) {
                 if ([YuauyDesktopEvidence]::IsWindow([IntPtr]::new([long]$window))) {
@@ -282,20 +314,23 @@ try {
             Start-Sleep -Milliseconds 250
             $after = Save-Sample 'after' 'after' $false
             Assert-VisualEvidence @($report.Samples | Where-Object { $_.Phase -eq 'during' }) $after
-            if ($report.Reasons.Count -eq 0) { $report.Result = 'ROI_MARKER_OBSERVED' }
+            $checksPassed = $report.Reasons.Count -eq 0
         } catch {
             $report.Reasons += $_.Exception.Message
         } finally { $attachment.Dispose() }
     }
     if ($null -ne $baseline) { $baseline.Dispose() }
     $report.FinishedUtc = [DateTime]::UtcNow.ToString('o')
+    Set-RenderResult $report $checksPassed $ExperimentalIgnoreCuaOverlay.IsPresent
     $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $runDirectory 'evidence.json') -Encoding UTF8
 }
 
 Write-Output "Evidence directory $runDirectory"
 $modeLabel = if ($rdp) { ' session_mode=RDP_DIAGNOSTIC' } else { '' }
+if ($ExperimentalIgnoreCuaOverlay) { $modeLabel = " diagnostic_outcome=$($report.DiagnosticOutcome)" }
 Write-Output "$($report.Result) host_acceptance=$($report.HostAcceptance) icons=UNVERIFIED$modeLabel"
-if ($report.Result -eq 'BLOCKED') {
+if (-not $checksPassed) {
     foreach ($reason in $report.Reasons) { Write-Output $reason }
     exit 2
 }
+if ($ExperimentalIgnoreCuaOverlay) { exit 3 }

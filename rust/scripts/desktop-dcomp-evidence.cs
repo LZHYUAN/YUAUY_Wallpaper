@@ -516,31 +516,50 @@ public static class YuauyDesktopEvidence
         return Observe(0, rdp, null);
     }
 
+    public static Observation SelectDesktop(bool rdp, List<Blocker> excludedCuaOverlays)
+    {
+        return Observe(0, rdp, null, excludedCuaOverlays);
+    }
+
     public static Observation Observe(int probePid, bool rdp, Observation pinned)
     {
-        return Observe(probePid, rdp, pinned, null);
+        return Observe(probePid, rdp, pinned, null, null);
+    }
+
+    public static Observation Observe(int probePid, bool rdp, Observation pinned, List<Blocker> excludedCuaOverlays)
+    {
+        return Observe(probePid, rdp, pinned, null, excludedCuaOverlays);
     }
 
     public static BlockerInventory InventoryBlockers()
     {
+        return InventoryBlockers(null);
+    }
+
+    public static BlockerInventory InventoryBlockers(List<Blocker> excludedCuaOverlays)
+    {
         var inventory = new BlockerInventory();
-        Observe(0, false, null, inventory);
+        Observe(0, false, null, inventory, excludedCuaOverlays);
         return inventory;
     }
 
-    static Observation Observe(int probePid, bool rdp, Observation pinned, BlockerInventory inventory)
+    static Observation Observe(int probePid, bool rdp, Observation pinned, BlockerInventory inventory,
+        List<Blocker> excludedCuaOverlays)
     {
+        // Passing an audit list opts this console observation into geometry-only exclusion.
+        Require(!rdp || excludedCuaOverlays == null, "Experimental CUA exclusion requires the console.");
         // Physical coordinates for this thread only, restored on every path.
         IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4)); // PER_MONITOR_AWARE_V2
         Require(previous != IntPtr.Zero, "Physical DPI context unavailable.");
-        try { return ObservePhysical(probePid, rdp, pinned, inventory); }
+        try { return ObservePhysical(probePid, rdp, pinned, inventory, excludedCuaOverlays); }
         finally
         {
             Require(SetThreadDpiAwarenessContext(previous) != IntPtr.Zero, "DPI context restore failed.");
         }
     }
 
-    static Observation ObservePhysical(int probePid, bool rdp, Observation pinned, BlockerInventory inventory)
+    static Observation ObservePhysical(int probePid, bool rdp, Observation pinned, BlockerInventory inventory,
+        List<Blocker> excludedCuaOverlays)
     {
         uint caller = ProcessSession(GetCurrentProcessId());
         RdpSession session = null;
@@ -586,7 +605,7 @@ public static class YuauyDesktopEvidence
             Require(screenWorker.Contains(roi), "Pinned ROI exceeds the WorkerW bounds.");
         }
         List<Rect> topLevel, children;
-        ReadBlockers(progman, defview, workerw, probe, roi, inventory, out topLevel, out children);
+        ReadBlockers(progman, defview, workerw, probe, roi, inventory, excludedCuaOverlays, out topLevel, out children);
         Rect[] topLevelBounds = topLevel.ToArray();
         Rect[] childBounds = children.ToArray();
         if (inventory != null)
@@ -626,7 +645,7 @@ public static class YuauyDesktopEvidence
     }
 
     static void ReadBlockers(IntPtr progman, IntPtr defview, IntPtr workerw, IntPtr probe, Rect region,
-        BlockerInventory inventory, out List<Rect> topLevel, out List<Rect> children)
+        BlockerInventory inventory, List<Blocker> excludedCuaOverlays, out List<Rect> topLevel, out List<Rect> children)
     {
         // Include nearby blockers whose guard bands reach the search area or pinned ROI.
         // Store the original bounds so selection and occlusion checks apply the same margin once.
@@ -644,9 +663,14 @@ public static class YuauyDesktopEvidence
                     int status = DwmGetWindowAttribute(window, DwmwaCloaked, out cloaked, sizeof(uint));
                     if (status != 0 || cloaked == 0)
                     {
-                        topLevel.Add(bounds);
-                        if (inventory != null && inventory.TopLevel.Count < BlockerInventory.ReportLimit)
-                            inventory.TopLevel.Add(ReadBlocker(window, bounds, status, cloaked));
+                        bool report = inventory != null && inventory.TopLevel.Count < BlockerInventory.ReportLimit;
+                        Blocker blocker = report || excludedCuaOverlays != null ?
+                            ReadBlocker(window, bounds, status, cloaked) : null;
+                        if (!TryExcludeTopLevelCuaOverlay(blocker, excludedCuaOverlays))
+                        {
+                            topLevel.Add(bounds);
+                            if (report) inventory.TopLevel.Add(blocker);
+                        }
                     }
                 }
             }
@@ -683,6 +707,16 @@ public static class YuauyDesktopEvidence
         }
         Require(window == workerw && sawDefView && (probe == IntPtr.Zero || sawProbe),
             "Could not verify DefView / probe / WorkerW sibling order.");
+    }
+
+    public static bool TryExcludeTopLevelCuaOverlay(Blocker blocker, List<Blocker> excludedCuaOverlays)
+    {
+        if (excludedCuaOverlays == null || blocker == null || blocker.Pid.GetValueOrDefault() == 0 ||
+            !String.Equals(blocker.ProcessBasename, "cua-driver", StringComparison.Ordinal) ||
+            !String.Equals(blocker.Class, "Cua.AgentCursorOverlay", StringComparison.Ordinal))
+            return false;
+        excludedCuaOverlays.Add(blocker);
+        return true;
     }
 
     static Blocker ReadBlocker(IntPtr window, Rect bounds, int cloakStatus, uint cloakFlags)

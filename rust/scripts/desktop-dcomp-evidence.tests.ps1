@@ -53,6 +53,35 @@ try {
 }
 $count += 3
 
+$experimentalSets = @($sets | Where-Object { 'ExperimentalIgnoreCuaOverlay' -in $_.Parameters.Name })
+if ($experimentalSets.Count -ne 2 -or 'Local' -notin $experimentalSets.Name -or
+    'Inventory' -notin $experimentalSets.Name -or
+    @($experimentalSets.Parameters | Where-Object { $_.Name -eq 'ExperimentalIgnoreCuaOverlay' -and $_.IsMandatory }).Count) {
+    throw 'CUA exclusion must be optional and available only for console render and inventory.'
+}
+Assert-Blocked '-RunLocal or -RunRdpDiagnostic' {
+    & $controller -ExperimentalIgnoreCuaOverlay -ProbePath 'fixture.exe'
+}
+Assert-Blocked 'requires the console' {
+    $excluded = [System.Collections.Generic.List[YuauyDesktopEvidence+Blocker]]::new()
+    [YuauyDesktopEvidence]::SelectDesktop($true, $excluded)
+}
+$count += 3
+foreach ($case in @(
+    @{ Experimental = $false; Passed = $true; Result = 'ROI_MARKER_OBSERVED'; Outcome = $null },
+    @{ Experimental = $false; Passed = $false; Result = 'BLOCKED'; Outcome = $null },
+    @{ Experimental = $true; Passed = $true; Result = 'EXPERIMENTAL_CUA_OVERLAY_UNVERIFIED'; Outcome = 'CHECKS_PASSED' },
+    @{ Experimental = $true; Passed = $false; Result = 'EXPERIMENTAL_CUA_OVERLAY_UNVERIFIED'; Outcome = 'BLOCKED' }
+)) {
+    $renderReport = [ordered]@{ Result = 'BLOCKED'; HostAcceptance = 'BLOCKED' }
+    Set-RenderResult $renderReport $case.Passed $case.Experimental
+    if ($renderReport.Result -cne $case.Result -or $renderReport.HostAcceptance -cne 'BLOCKED' -or
+        $renderReport['DiagnosticOutcome'] -cne $case.Outcome) {
+        throw 'Render status or host acceptance did not preserve the strict and experimental outcomes.'
+    }
+    $count++
+}
+
 # Round-trip the inventory output through the same JSON serializer as the controller.
 $inventory = [YuauyDesktopEvidence+BlockerInventory]::new()
 $inventory.TopLevelCount = 5
@@ -159,6 +188,47 @@ function New-RoiFixtureRect([int] $Left, [int] $Top, [int] $Right, [int] $Bottom
 $full = New-RoiFixtureRect 0 0 1920 1080
 $overlay = New-RoiFixtureRect 0 0 1024 768
 $child = New-RoiFixtureRect 1100 0 1300 100
+$cua = [YuauyDesktopEvidence+Blocker]::new()
+$cua.Hwnd = '0x20042'
+$cua.Pid = 10972
+$cua.ProcessBasename = 'cua-driver'
+$cua.Class = 'Cua.AgentCursorOverlay'
+$cua.Bounds = $full
+$cua.CloakFlags = 0
+$cua.Visible = $true
+$cua.ExtendedStyle = 0x080800A0
+$cua.RecordLayeredAttributes($false, 0, 0)
+$excluded = [System.Collections.Generic.List[YuauyDesktopEvidence+Blocker]]::new()
+if ([YuauyDesktopEvidence]::TryExcludeTopLevelCuaOverlay($cua, $null) -or
+    -not [YuauyDesktopEvidence]::TryExcludeTopLevelCuaOverlay($cua, $excluded) -or $excluded.Count -ne 1) {
+    throw 'The exact overlay identity must be excluded only with explicit opt-in.'
+}
+$record = ConvertFrom-Json -InputObject (ConvertTo-Json -InputObject $excluded[0] -Depth 5)
+if ($record.Hwnd -cne '0x20042' -or $record.Bounds.Right -ne 1920 -or $record.Bounds.Bottom -ne 1080 -or
+    $record.LayeredAlphaStatus -cne 'query_failed' -or $null -ne $record.GlobalAlpha) {
+    throw 'The exclusion record lost the overlay bounds or unknown alpha status.'
+}
+$count += 2
+foreach ($case in @(
+    @{ Field = 'Pid'; Value = $null },
+    @{ Field = 'ProcessBasename'; Value = $null },
+    @{ Field = 'ProcessBasename'; Value = 'other-driver' },
+    @{ Field = 'ProcessBasename'; Value = 'CUA-DRIVER' },
+    @{ Field = 'ProcessBasename'; Value = 'cua-driver-helper' },
+    @{ Field = 'Class'; Value = $null },
+    @{ Field = 'Class'; Value = 'Cua.OtherOverlay' },
+    @{ Field = 'Class'; Value = 'cua.AgentCursorOverlay' },
+    @{ Field = 'Class'; Value = 'Cua.AgentCursorOverlay2' }
+)) {
+    $original = $cua.($case.Field)
+    $cua.($case.Field) = $case.Value
+    if ([YuauyDesktopEvidence]::TryExcludeTopLevelCuaOverlay($cua, $excluded) -or $excluded.Count -ne 1) {
+        throw "A nonmatching or unknown $($case.Field) was excluded."
+    }
+    $cua.($case.Field) = $original
+    $count++
+}
+
 $roi = [YuauyDesktopEvidence]::SelectRoi($full, $full, @($full), @($overlay), @())
 if ($roi.ToString() -cne '1056,0,1276,190') { throw 'ROI did not clear the overlay by 32 pixels.' }
 $count++
