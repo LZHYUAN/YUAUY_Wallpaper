@@ -10,7 +10,12 @@ use crate::{
 };
 use std::time::Duration;
 
+#[cfg(windows)]
+pub mod d3d11;
 pub mod image_decode;
+pub mod scene;
+#[cfg(windows)]
+mod swapchain;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderBackend {

@@ -49,3 +49,59 @@ mod input;
 mod wic;
 #[cfg(windows)]
 pub use wic::WicDecoder;
+
+#[cfg(any(windows, test))]
+impl DecodedImage {
+    /// Repack the straight RGBA rows and premultiply before GPU filtering.
+    pub(super) fn premultiplied_rgba(&self) -> Result<(Vec<u8>, u32), ImageDecodeError> {
+        let (pitch, len) = input::rgba_layout(self.width, self.height)?;
+        let required = u64::from(self.stride) * u64::from(self.height - 1) + u64::from(pitch);
+        if self.stride < pitch || required > self.rgba.len() as u64 {
+            return Err(ImageDecodeError::LimitsExceeded);
+        }
+        let mut bytes = input::zeroed_buffer(len)?;
+        for (row, output) in bytes.chunks_exact_mut(pitch as usize).enumerate() {
+            let start = row * self.stride as usize;
+            let source = &self.rgba[start..start + pitch as usize];
+            let (output, _) = output.as_chunks_mut::<4>();
+            let (source, _) = source.as_chunks::<4>();
+            for (output, pixel) in output.iter_mut().zip(source) {
+                let alpha = u16::from(pixel[3]);
+                for channel in 0..3 {
+                    output[channel] = ((u16::from(pixel[channel]) * alpha + 127) / 255) as u8;
+                }
+                output[3] = pixel[3];
+            }
+        }
+        Ok((bytes, pitch))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_repacks_padded_rgba_and_premultiplies_before_filtering() {
+        let mut image = DecodedImage {
+            format: ImageFormat::Png,
+            width: 2,
+            height: 2,
+            stride: 10,
+            rgba: vec![
+                255, 101, 10, 128, 12, 13, 14, 255, 99, 99, 255, 255, 255, 0, 20, 40, 60, 64,
+            ],
+        };
+        assert_eq!(
+            image.premultiplied_rgba(),
+            Ok((
+                vec![128, 51, 5, 128, 12, 13, 14, 255, 0, 0, 0, 0, 5, 10, 15, 64],
+                8
+            ))
+        );
+        image.rgba.pop();
+        assert!(image.premultiplied_rgba().is_err());
+        image.stride = 7;
+        assert!(image.premultiplied_rgba().is_err());
+    }
+}
