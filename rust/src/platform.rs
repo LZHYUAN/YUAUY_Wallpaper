@@ -85,3 +85,34 @@ impl UsageReading {
 pub trait TotalUsageSampler {
     fn sample(&mut self, metric: UsageMetric, budget: Duration) -> UsageReading;
 }
+
+/// Validate an ordinary, drive-qualified Win32 path independent of the host OS.
+/// Reject device names and syntax whose interpretation depends on path context.
+pub(crate) fn is_local_windows_path(path: &str) -> bool {
+    let [drive, b':', b'\\' | b'/', ..] = path.as_bytes() else {
+        return false;
+    };
+    drive.is_ascii_alphabetic()
+        && path[3..].split(['\\', '/']).all(|component| {
+            if component.is_empty() {
+                return true;
+            }
+            if component.ends_with(['.', ' '])
+                || component.chars().any(|ch| {
+                    ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*')
+                })
+            {
+                return false;
+            }
+            let stem = component.split('.').next().unwrap_or_default();
+            let stem = stem.trim_end_matches(' ').to_ascii_uppercase();
+            !matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            ) && !matches!(
+                stem.strip_prefix("COM")
+                    .or_else(|| stem.strip_prefix("LPT")),
+                Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+            )
+        })
+}

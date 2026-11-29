@@ -19,6 +19,7 @@ path = "src/bin/probe_wallpaper.rs"
 required-features = ["wallpaper-diagnostic"]
 
 [features]
+developer-settings = ["windows/Win32_UI_Shell"]
 wallpaper-diagnostic = [
     "windows/Win32_Storage_FileSystem",
     "windows/Win32_System_WindowsProgramming",

@@ -3,7 +3,7 @@
 //! VSync remains the DXGI Present(sync_interval=1) mechanism on Windows. This
 //! limiter supplies an additional software deadline for high-refresh monitors
 //! (e.g. 144 Hz output with max_fps=120). It does NOT perform GPU Present.
-use std::time::Duration;
+use std::{num::NonZeroU32, time::Duration};
 
 pub const DEFAULT_MAX_FPS: u32 = 120;
 
@@ -15,6 +15,7 @@ pub enum PacingError {
 
 #[derive(Debug, Clone)]
 pub struct FramePacer {
+    refresh_hz: f64,
     target_fps: f64,
     minimum_interval: Duration,
     last_submit_at: Option<Duration>,
@@ -33,12 +34,10 @@ impl FramePacer {
         if !nanos.is_finite() || nanos > u64::MAX as f64 {
             return Err(PacingError::InvalidRefreshRate);
         }
-        // ceil ensures the software limiter cannot exceed target FPS even with
-        // fractional refresh rates; zero-nanosecond periods are forbidden.
-        let minimum_interval = Duration::from_nanos((nanos as u64).max(1));
         Ok(Self {
+            refresh_hz,
             target_fps,
-            minimum_interval,
+            minimum_interval: frame_interval(nanos),
             last_submit_at: None,
         })
     }
@@ -48,6 +47,12 @@ impl FramePacer {
         replacement.last_submit_at = self.last_submit_at;
         *self = replacement;
         Ok(())
+    }
+
+    /// Apply a validated cap without forgetting the most recent submission.
+    pub fn set_max_fps(&mut self, max_fps: NonZeroU32) {
+        self.target_fps = self.refresh_hz.min(f64::from(max_fps.get()));
+        self.minimum_interval = frame_interval((1_000_000_000_f64 / self.target_fps).ceil());
     }
 
     pub fn target_fps(&self) -> f64 {
@@ -68,6 +73,12 @@ impl FramePacer {
     pub fn record_submit(&mut self, now: Duration) {
         self.last_submit_at = Some(now);
     }
+}
+
+// Round up to enforce the cap even with fractional refresh rates. A period
+// cannot be shorter than one nanosecond.
+fn frame_interval(rounded_nanos: f64) -> Duration {
+    Duration::from_nanos((rounded_nanos as u64).max(1))
 }
 
 /// Evaluate interpolation progress from a monotonic elapsed duration, never a
