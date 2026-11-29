@@ -1,12 +1,21 @@
 //! Traditional Chinese tray status and command model.
 use crate::{
     app_state::AppCommand,
-    autostart::{AutostartError, AutostartStatus, RegistryError},
+    autostart::{
+        Autostart, AutostartError, AutostartStatus, CurrentUserRunRegistry, RegistryError,
+    },
     error::AppError,
 };
 
 #[cfg(all(windows, feature = "developer-settings"))]
+mod developer_smoke;
+#[cfg(all(windows, feature = "developer-settings"))]
 pub mod native;
+#[cfg(all(windows, feature = "developer-settings"))]
+pub use developer_smoke::run as run_developer_smoke;
+
+#[cfg(any(test, all(windows, feature = "developer-settings")))]
+mod loop_plan;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SettingsNotice {
@@ -45,6 +54,51 @@ impl TrayAction {
             Self::Pause => Some(AppCommand::Pause),
             Self::Resume => Some(AppCommand::Resume),
             Self::Quit => Some(AppCommand::Quit),
+        }
+    }
+}
+
+/// Apply menu-only transactions and forward the other selections to the host.
+/// The default controller has no registry capability.
+#[derive(Default)]
+pub struct MenuController<'a> {
+    autostart: Option<(&'a mut Autostart, &'a mut dyn CurrentUserRunRegistry)>,
+    status: AutostartStatus,
+}
+
+impl<'a> MenuController<'a> {
+    pub fn with_registry(
+        autostart: &'a mut Autostart,
+        registry: &'a mut dyn CurrentUserRunRegistry,
+    ) -> Self {
+        Self {
+            autostart: Some((autostart, registry)),
+            ..Self::default()
+        }
+    }
+
+    pub fn model(&self, mut runtime: TrayModel) -> TrayModel {
+        runtime.autostart = self.status;
+        runtime
+    }
+
+    pub fn refresh(&mut self, runtime: TrayModel) -> TrayModel {
+        if let Some((autostart, registry)) = &mut self.autostart {
+            self.status = autostart.refresh(*registry);
+        }
+        self.model(runtime)
+    }
+
+    pub fn select(&mut self, action: TrayAction) -> Option<TrayAction> {
+        if let TrayAction::SetAutostart(enabled) = action {
+            if self.status.verified
+                && let Some((autostart, registry)) = &mut self.autostart
+            {
+                self.status = autostart.set_enabled(*registry, enabled);
+            }
+            None
+        } else {
+            Some(action)
         }
     }
 }

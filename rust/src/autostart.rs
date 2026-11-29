@@ -64,14 +64,17 @@ impl Autostart {
         })
     }
 
-    pub fn refresh(&mut self, registry: &mut impl CurrentUserRunRegistry) -> AutostartStatus {
+    pub fn refresh(
+        &mut self,
+        registry: &mut (impl CurrentUserRunRegistry + ?Sized),
+    ) -> AutostartStatus {
         self.apply_read(&registry.read());
         self.status
     }
 
     pub fn set_enabled(
         &mut self,
-        registry: &mut impl CurrentUserRunRegistry,
+        registry: &mut (impl CurrentUserRunRegistry + ?Sized),
         enabled: bool,
     ) -> AutostartStatus {
         let last_displayed = self.status.checked;

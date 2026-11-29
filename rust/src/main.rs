@@ -19,6 +19,16 @@ fn main() -> ExitCode {
                     }
                 };
             }
+            #[cfg(feature = "developer-settings")]
+            Some("--owned-tray-smoke") => {
+                return match yuauy_wallpaper::tray::run_developer_smoke() {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        eprintln!("FAIL owned_tray_smoke: {error}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             Some("--shell-smoke") => {
                 return match yuauy_wallpaper::shell::native::run_smoke(400) {
                     Ok(()) => ExitCode::SUCCESS,
@@ -34,6 +44,8 @@ fn main() -> ExitCode {
     eprintln!(
         "YUAUY Wallpaper: developer commands are --owned-smoke and --shell-smoke. Desktop startup remains gated."
     );
+    #[cfg(feature = "developer-settings")]
+    eprintln!("Windows developer tray command: --owned-tray-smoke.");
     ExitCode::FAILURE
 }
 
