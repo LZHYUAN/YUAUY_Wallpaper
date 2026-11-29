@@ -83,3 +83,6 @@ impl AppState {
         }
     }
 }
+
+mod image_recovery;
+pub use image_recovery::{ImageSourceEvent, ImageSourceStatus, NoImagesRecovery};

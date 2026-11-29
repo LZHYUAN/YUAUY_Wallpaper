@@ -1,4 +1,4 @@
-//! Platform-free injection seams for later scheduler and image-queue stories.
+//! Platform-free injection seams for scheduling and image selection.
 //! No polling, background task, directory watcher, renderer, or Windows API.
 
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -52,7 +52,7 @@ impl RandomIndex for SeededRandom {
     }
 }
 
-/// A caller-owned, single-shot candidate catalog. T024 adds the real scanner.
+/// A caller-owned, single-shot candidate catalog.
 /// No directories are read until the caller explicitly invokes this method.
 pub trait FileCatalog {
     /// Error messages must be static/redacted: avoid exposing user photo paths.
