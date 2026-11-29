@@ -3,6 +3,10 @@
 #[cfg(any(windows, test))]
 use crate::workerw_probe_options::DesktopTopology;
 use crate::workerw_probe_options::{Mode, parse_args};
+use crate::{
+    app_state::AppCommand,
+    shell::{ShellSignal, command_for_signal},
+};
 
 /// Placement experiments reuse the same DirectComposition WARP visual.
 /// Only owned windows are created, positioned and destroyed.
@@ -93,16 +97,20 @@ struct ProbeArgs {
     client_position: Option<ClientPosition>,
 }
 
-fn options(args: impl IntoIterator<Item = String>) -> Result<ProbeArgs, &'static str> {
-    let mut args: Vec<String> = args.into_iter().collect();
-    let client_position = match args.as_slice() {
+fn take_client_position(args: &mut Vec<String>) -> Result<Option<ClientPosition>, &'static str> {
+    Ok(match args.as_slice() {
         [.., flag, x, y] if flag == "--client-position" => {
             let position = ClientPosition::parse(x, y)?;
             args.truncate(args.len() - 3);
             Some(position)
         }
         _ => None,
-    };
+    })
+}
+
+fn options(args: impl IntoIterator<Item = String>) -> Result<ProbeArgs, &'static str> {
+    let mut args: Vec<String> = args.into_iter().collect();
+    let client_position = take_client_position(&mut args)?;
     let mut top_level = None;
     let mut require_existing_workerw = false;
     let mut remaining = Vec::new();
@@ -189,6 +197,49 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<ProbeArgs, &'static
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct LifecycleArgs {
+    duration_ms: u64,
+    simulated_event: Option<AppCommand>,
+    client_position: Option<ClientPosition>,
+}
+
+fn lifecycle_options(mut args: Vec<String>) -> Result<LifecycleArgs, &'static str> {
+    let client_position = take_client_position(&mut args)?;
+    let [_, duration_flag, duration, rest @ ..] = args.as_slice() else {
+        return Err("host lifecycle requires an explicit duration");
+    };
+    if duration_flag != "--duration-ms" {
+        return Err("host lifecycle requires --duration-ms first");
+    }
+    let Mode::AttachModern { duration_ms } =
+        parse_args(["--attach-modern", duration_flag, duration])?
+    else {
+        unreachable!("fixed modern attach mode");
+    };
+    let simulated_event = match rest {
+        [] => None,
+        [flag, event] if flag == "--simulate-event" => {
+            Some(command_for_signal(match event.as_str() {
+                "shell" => ShellSignal::ExplorerRestart,
+                "display" => ShellSignal::DisplayChanged,
+                _ => return Err("--simulate-event requires shell or display"),
+            }))
+        }
+        _ => return Err("unexpected host lifecycle argument"),
+    };
+    Ok(LifecycleArgs {
+        duration_ms,
+        simulated_event,
+        client_position,
+    })
+}
+
+enum Invocation {
+    Probe(ProbeArgs),
+    Lifecycle(LifecycleArgs),
+}
+
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct WorkerW<Handle> {
@@ -243,8 +294,21 @@ fn require_modern(
 }
 
 pub fn run_cli(args: impl IntoIterator<Item = String>) -> std::process::ExitCode {
-    let mode = match options(args) {
+    let args: Vec<String> = args.into_iter().collect();
+    let lifecycle = args.first().is_some_and(|arg| arg == "--host-lifecycle");
+    let parsed = if lifecycle {
+        lifecycle_options(args).map(Invocation::Lifecycle)
+    } else {
+        options(args).map(Invocation::Probe)
+    };
+    let mode = match parsed {
         Ok(mode) => mode,
+        Err(message) if lifecycle => {
+            eprintln!(
+                "REFUSED {message}; use --host-lifecycle --duration-ms 1..10000 [--simulate-event shell|display] [--client-position X Y]"
+            );
+            return std::process::ExitCode::FAILURE;
+        }
         Err(message) => {
             eprintln!(
                 "REFUSED {message}; use --inspect or --attach-modern [--duration-ms 1..10000] [--layered-alpha 0|128|255] [--above-icon-view] or --attach-modern --duration-ms 1..10000 (--require-existing-workerw [--client-position X Y] | --top-level-below-progman | --top-level-above-progman)"
@@ -253,14 +317,20 @@ pub fn run_cli(args: impl IntoIterator<Item = String>) -> std::process::ExitCode
         }
     };
     #[cfg(windows)]
-    let (code, message) = match native::run(mode) {
+    let (code, message) = match match mode {
+        Invocation::Probe(args) => native::run(args),
+        Invocation::Lifecycle(args) => native::run_lifecycle(args),
+    } {
         Ok(message) => (0, message),
         Err(native::Outcome::Skip(message)) => (2, format!("SKIPPED {message}")),
         Err(native::Outcome::Fail(message)) => (1, format!("API_FAILED {message}")),
     };
     #[cfg(not(windows))]
     let (code, message) = {
-        let _ = mode;
+        match mode {
+            Invocation::Probe(_args) => {}
+            Invocation::Lifecycle(_args) => {}
+        }
         (
             2,
             "SKIPPED Windows-only; visual_wallpaper=UNVERIFIED".to_owned(),
@@ -278,6 +348,45 @@ mod tests {
     use super::*;
     fn parse(args: &[&str]) -> Result<ProbeArgs, &'static str> {
         options(args.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn lifecycle_requires_its_own_bounded_opt_in_and_explicit_simulation() {
+        let parse_lifecycle =
+            |args: &[&str]| lifecycle_options(args.iter().map(|arg| (*arg).to_owned()).collect());
+        let base = ["--host-lifecycle", "--duration-ms", "10000"];
+        assert_eq!(parse_lifecycle(&base).unwrap().simulated_event, None);
+        for (event, command) in [
+            ("shell", AppCommand::ShellRestart),
+            ("display", AppCommand::DisplayChanged),
+        ] {
+            let mut args = base.to_vec();
+            args.extend(["--simulate-event", event, "--client-position", "128", "64"]);
+            assert_eq!(
+                parse_lifecycle(&args),
+                Ok(LifecycleArgs {
+                    duration_ms: 10_000,
+                    simulated_event: Some(command),
+                    client_position: Some(ClientPosition { x: 128, y: 64 }),
+                })
+            );
+            assert!(parse(&args).is_err());
+        }
+        assert!(parse_lifecycle(&["--host-lifecycle"]).is_err());
+        for duration in ["0", "10001"] {
+            assert!(parse_lifecycle(&["--host-lifecycle", "--duration-ms", duration]).is_err());
+        }
+        for extra in [
+            &["--attach-modern"][..],
+            &["--require-existing-workerw"],
+            &["--above-icon-view"],
+            &["--simulate-event", "loss"],
+            &["--simulate-event", "shell", "--simulate-event", "display"],
+        ] {
+            let mut args = base.to_vec();
+            args.extend(extra);
+            assert!(parse_lifecycle(&args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

@@ -43,6 +43,7 @@ pub enum HostError<E> {
     Validation(E),
     Attach(E),
     Release(E),
+    Frame(E),
 }
 
 struct Attachment<S> {
@@ -73,6 +74,29 @@ impl<A: DesktopHostAdapter> DesktopHost<A> {
     /// cleanup is hidden from the caller.
     pub fn active_topology(&self) -> Option<HostTopology> {
         self.attachment.as_ref().and_then(|active| active.topology)
+    }
+
+    /// Use the current surface only after verifying the attached instance.
+    /// Invalidation releases it without discovering or attaching a replacement.
+    pub fn with_verified_surface<T>(
+        &mut self,
+        frame: impl FnOnce(&A::Surface) -> Result<T, A::Error>,
+    ) -> Result<Option<T>, HostError<A::Error>> {
+        let Some(active) = &self.attachment else {
+            return Ok(None);
+        };
+        let Some(topology) = active.topology else {
+            return Ok(None);
+        };
+        let result = match self.adapter.validate_owned(&active.surface, topology) {
+            Ok(true) => frame(&active.surface).map(Some).map_err(HostError::Frame),
+            Ok(false) => Ok(None),
+            Err(error) => Err(HostError::Validation(error)),
+        };
+        if !matches!(result, Ok(Some(_))) {
+            self.release()?;
+        }
+        result
     }
 
     /// Handle explicit shell events on the adapter's owning thread. If

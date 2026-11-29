@@ -27,6 +27,7 @@ enum Call {
     Discover,
     Validate(u32),
     Attach(HostTopology),
+    Frame(u32),
     Release(u32),
     Drop(u32),
 }
@@ -364,5 +365,103 @@ fn dropping_manager_releases_via_the_surface_guard() {
     assert_eq!(
         *calls.borrow(),
         [Call::Discover, Call::Attach(OLD), Call::Drop(1)]
+    );
+}
+
+#[test]
+fn explicit_events_present_on_fresh_owned_surfaces_even_with_the_same_topology() {
+    let fake = Fake {
+        discoveries: [Ok(Some(OLD)); 3].into(),
+        validations: [Ok(true); 3].into(),
+        ..Fake::default()
+    };
+    let calls = fake.calls.clone();
+    let mut host = DesktopHost::new(fake);
+    for (command, id) in [
+        (AppCommand::Start, 1),
+        (command_for_signal(ShellSignal::ExplorerRestart), 2),
+        (command_for_signal(ShellSignal::DisplayChanged), 3),
+    ] {
+        host.handle_command(command).unwrap();
+        assert_eq!(
+            host.with_verified_surface(|surface| {
+                surface.calls.borrow_mut().push(Call::Frame(surface.id));
+                Ok(surface.id)
+            }),
+            Ok(Some(id))
+        );
+    }
+    host.handle_command(AppCommand::Quit).unwrap();
+    assert_eq!(
+        host.with_verified_surface(|_| panic!("frame after quit")),
+        Ok(None::<()>)
+    );
+    assert_eq!(
+        *calls.borrow(),
+        [
+            Call::Discover,
+            Call::Attach(OLD),
+            Call::Validate(1),
+            Call::Frame(1),
+            Call::Release(1),
+            Call::Drop(1),
+            Call::Discover,
+            Call::Attach(OLD),
+            Call::Validate(2),
+            Call::Frame(2),
+            Call::Release(2),
+            Call::Drop(2),
+            Call::Discover,
+            Call::Attach(OLD),
+            Call::Validate(3),
+            Call::Frame(3),
+            Call::Release(3),
+            Call::Drop(3),
+        ]
+    );
+}
+
+#[test]
+fn stale_surface_is_hidden_from_frames_even_when_release_needs_a_retry() {
+    let fake = Fake {
+        discoveries: [Ok(Some(OLD)), Ok(Some(NEW))].into(),
+        validations: [Ok(false), Ok(true)].into(),
+        releases: [Err("busy"), Ok(())].into(),
+        ..Fake::default()
+    };
+    let calls = fake.calls.clone();
+    let mut host = DesktopHost::new(fake);
+    host.handle_command(AppCommand::Start).unwrap();
+    let reject = |_: &Surface| -> Result<(), Failure> { panic!("stale guard reached frame") };
+    assert_eq!(
+        host.with_verified_surface(reject),
+        Err(HostError::Release("busy"))
+    );
+    assert_eq!(host.active_topology(), None);
+    assert_eq!(host.with_verified_surface(reject), Ok(None));
+    host.handle_command(AppCommand::ShellRestart).unwrap();
+    assert_eq!(
+        host.with_verified_surface(|surface| {
+            assert_eq!(surface.id, 2);
+            Err::<(), _>("failed after verification")
+        }),
+        Err(HostError::Frame("failed after verification"))
+    );
+    assert_eq!(host.with_verified_surface(reject), Ok(None));
+    assert_eq!(
+        *calls.borrow(),
+        [
+            Call::Discover,
+            Call::Attach(OLD),
+            Call::Validate(1),
+            Call::Release(1),
+            Call::Release(1),
+            Call::Drop(1),
+            Call::Discover,
+            Call::Attach(NEW),
+            Call::Validate(2),
+            Call::Release(2),
+            Call::Drop(2),
+        ]
     );
 }

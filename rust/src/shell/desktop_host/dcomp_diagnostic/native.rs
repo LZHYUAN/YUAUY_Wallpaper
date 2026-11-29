@@ -9,11 +9,15 @@ use crate::{
     workerw_probe_options::{DesktopTopology, Mode},
 };
 use std::{
+    cell::Cell,
     marker::PhantomData,
     rc::Rc,
     thread,
     time::{Duration, Instant},
 };
+
+mod lifecycle;
+pub(super) use lifecycle::run_lifecycle;
 use windows::{
     Win32::{
         Foundation::{
@@ -96,8 +100,8 @@ struct OwnedChild {
     hwnd: HWND,
     token: Box<u8>,
     layer: ZLayer,
-    frames: u32,
-    last_hr: Option<u32>,
+    frames: Cell<u32>,
+    last_hr: Cell<Option<u32>>,
 }
 impl OwnedChild {
     // The caller must pass the exact HWND just created on this thread.
@@ -106,8 +110,8 @@ impl OwnedChild {
             hwnd,
             token: Box::new(0),
             layer,
-            frames: 0,
-            last_hr: None,
+            frames: Cell::new(0),
+            last_hr: Cell::new(None),
         };
         if !child.on_current_thread() {
             child.hwnd = HWND::default();
@@ -181,8 +185,9 @@ impl OwnedChild {
         println!(
             "CLEANUP path=dcomp_composition_flip_sequential placement={} frames={} last_present_hresult={} {}=true visual_wallpaper=UNVERIFIED requires_live_screenshot=true",
             self.layer.name(),
-            self.frames,
+            self.frames.get(),
             self.last_hr
+                .get()
                 .map_or_else(|| "NOT_RUN".to_owned(), |hr| format!("0x{hr:08x}")),
             if self.layer.is_top_level() {
                 "owned_window_destroyed"
@@ -540,6 +545,12 @@ fn validate_owned(
 pub struct ExistingWorkerW {
     args: ProbeArgs,
     observed: Option<Host>,
+    lifecycle: Option<LifecycleBounds>,
+}
+
+struct LifecycleBounds {
+    deadline: Instant,
+    invalidated: Option<HostTopology>,
 }
 
 impl ExistingWorkerW {
@@ -562,6 +573,7 @@ impl ExistingWorkerW {
                 client_position: position,
             },
             observed: None,
+            lifecycle: None,
         })
     }
 
@@ -589,14 +601,37 @@ impl DesktopHostAdapter for ExistingWorkerW {
     type Error = Outcome;
 
     fn discover_existing(&mut self) -> Result<Option<HostTopology>, Outcome> {
-        match self.discover(false) {
-            Ok(topology) => Ok(Some(topology)),
-            Err(Outcome::Skip(_)) => Ok(None),
-            Err(error) => Err(error),
+        let previous = self.observed.and_then(|host| host.existing_topology());
+        if self
+            .lifecycle
+            .as_ref()
+            .is_some_and(|run| Instant::now() >= run.deadline)
+        {
+            return Ok(None);
         }
+        let eligible = match self.discover(false) {
+            Ok(topology) => Ok(Some(topology).filter(|topology| {
+                self.lifecycle
+                    .as_ref()
+                    .is_none_or(|run| run.invalidated != Some(*topology))
+            })),
+            Err(Outcome::Skip(_)) => {
+                if let (Some(run), Some(previous)) = (&mut self.lifecycle, previous) {
+                    run.invalidated = Some(previous);
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }?;
+        if self.lifecycle.is_some() {
+            println!("HOST_DISCOVERY eligible_topology={eligible:?}");
+        }
+        Ok(eligible)
     }
 
     fn attach_owned(&mut self, topology: HostTopology) -> Result<DiagnosticSurface, Outcome> {
+        let deadline = self.lifecycle.as_ref().map(|run| run.deadline);
+        check_attach_deadline(deadline)?;
         let _dpi = PhysicalDpi::enter(self.args.client_position)?;
         let host = self
             .observed
@@ -606,7 +641,7 @@ impl DesktopHostAdapter for ExistingWorkerW {
                     "required_WorkerW_topology_changed visual_wallpaper=UNVERIFIED".to_owned(),
                 )
             })?;
-        attach(host, self.args)
+        attach(host, self.args, deadline)
     }
 
     fn validate_owned(
@@ -620,7 +655,12 @@ impl DesktopHostAdapter for ExistingWorkerW {
         let _dpi = PhysicalDpi::enter(surface.position)?;
         match surface.validate(true) {
             Ok(()) => Ok(true),
-            Err(Outcome::Skip(_)) => Ok(false),
+            Err(Outcome::Skip(_)) => {
+                if let Some(run) = &mut self.lifecycle {
+                    run.invalidated = Some(topology);
+                }
+                Ok(false)
+            }
             Err(error) => Err(error),
         }
     }
@@ -754,6 +794,11 @@ impl DiagnosticSurface {
 
     fn present(&self) -> Result<(HWND, windows::core::HRESULT), Outcome> {
         self.validate(true)?;
+        self.clear_marker();
+        self.present_marker()
+    }
+
+    fn clear_marker(&self) {
         let composition = self.composition.as_ref().expect("surface is attached");
         // Opaque saturated magenta, distinct from the legacy lime marker.
         unsafe {
@@ -761,10 +806,26 @@ impl DiagnosticSurface {
                 .context
                 .ClearRenderTargetView(&composition.view, &[0.95, 0.03, 0.75, 1.0])
         };
+    }
+
+    fn present_marker(&self) -> Result<(HWND, windows::core::HRESULT), Outcome> {
+        let composition = self.composition.as_ref().expect("surface is attached");
         let hwnd = self.child.live_hwnd()?;
         // No blocking vblank wait in this bounded diagnostic.
         let hr = unsafe { composition.chain.Present(0, DXGI_PRESENT_DO_NOT_WAIT) };
         Ok((hwnd, hr))
+    }
+
+    fn record_present(&self, hr: windows::core::HRESULT) -> Result<bool, Outcome> {
+        self.child.last_hr.set(Some(hr.0 as u32));
+        if hr == DXGI_ERROR_WAS_STILL_DRAWING {
+            return Ok(false);
+        }
+        hr.ok().map_err(|e| failure("Present", e))?;
+        if hr.0 == 0 {
+            self.child.frames.set(self.child.frames.get() + 1);
+        }
+        Ok(hr.0 == 0)
     }
 
     fn detach_composition(&mut self) -> Result<(), Outcome> {
@@ -809,7 +870,20 @@ fn validate_geometry(
     Ok(())
 }
 
-fn attach(host: Host, args: ProbeArgs) -> Result<DiagnosticSurface, Outcome> {
+fn check_attach_deadline(deadline: Option<Instant>) -> Result<(), Outcome> {
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err(Outcome::Skip(
+            "host_lifecycle_deadline_during_attach".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn attach(
+    host: Host,
+    args: ProbeArgs,
+    deadline: Option<Instant>,
+) -> Result<DiagnosticSurface, Outcome> {
     let mode = args.mode;
     let layer = args.layer;
     let layered_alpha = args.layered_alpha;
@@ -851,6 +925,7 @@ fn attach(host: Host, args: ProbeArgs) -> Result<DiagnosticSurface, Outcome> {
     if host.required_workerw.is_some() {
         validate(&host, mode)?;
     }
+    check_attach_deadline(deadline)?;
     let hwnd = unsafe {
         CreateWindowExW(
             exstyle,
@@ -955,6 +1030,7 @@ fn attach(host: Host, args: ProbeArgs) -> Result<DiagnosticSurface, Outcome> {
     if surface.host.required_workerw.is_some() {
         surface.validate(false)?;
         let hwnd = surface.child.live_hwnd()?;
+        check_attach_deadline(deadline)?;
         unsafe {
             SetWindowPos(
                 hwnd,
@@ -991,14 +1067,9 @@ fn render_bounded(
     while started.elapsed() < Duration::from_millis(duration_ms) {
         let (hwnd, hr) = surface.present()?;
         last_hr = hr.0 as u32;
-        surface.child.last_hr = Some(last_hr);
+        surface.record_present(hr)?;
         if hr == DXGI_ERROR_WAS_STILL_DRAWING {
             busy += 1;
-        } else {
-            hr.ok().map_err(|e| failure("Present", e))?;
-            if hr.0 == 0 {
-                surface.child.frames += 1;
-            }
         }
         let mut msg = MSG::default();
         while surface.child.is_current()
@@ -1024,7 +1095,7 @@ fn render_bounded(
     surface.detach_composition()?;
     validate(&surface.host, surface.mode)?;
     release(&mut surface)?;
-    let frames = surface.child.frames;
+    let frames = surface.child.frames.get();
     let cleanup = if top_level {
         "owned_window_destroyed"
     } else {
@@ -1081,7 +1152,7 @@ pub(super) fn run(args: ProbeArgs) -> Result<String, Outcome> {
     }
     let duration_ms = require_modern(args.mode, host.topology, host.matches_shell)
         .map_err(|e| Outcome::Skip(e.to_owned()))?;
-    let surface = attach(host, args)?;
+    let surface = attach(host, args, None)?;
     render_bounded(surface, duration_ms, DiagnosticSurface::release)
 }
 
