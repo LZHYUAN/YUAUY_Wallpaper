@@ -33,6 +33,10 @@ pub enum Presentation {
 
 pub(super) struct SwapChain {
     pub(super) chain: IDXGISwapChain1,
+    pacing: Option<FrameSchedule>,
+}
+
+struct FrameSchedule {
     epoch: Instant,
     pacer: FramePacer,
     request: Option<(Duration, Duration)>,
@@ -43,7 +47,7 @@ impl SwapChain {
         device: &ID3D11Device,
         hwnd: HWND,
         [width, height]: [u32; 2],
-        pacer: FramePacer,
+        pacer: Option<FramePacer>,
     ) -> Result<Self, RenderError> {
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: width,
@@ -72,39 +76,44 @@ impl SwapChain {
         .map_err(|e| RenderError::native("create HWND swap chain", e, Some(device)))?;
         Ok(Self {
             chain,
-            epoch: Instant::now(),
-            pacer,
-            request: None,
+            pacing: pacer.map(|pacer| FrameSchedule {
+                epoch: Instant::now(),
+                pacer,
+                request: None,
+            }),
         })
     }
 
     pub(super) fn reconfigure(&mut self, refresh_hz: f64, max_fps: u32) -> Result<(), PacingError> {
-        self.pacer.reconfigure(refresh_hz, max_fps)
+        if let Some(pacing) = &mut self.pacing {
+            pacing.pacer.reconfigure(refresh_hz, max_fps)?;
+        }
+        Ok(())
     }
 
     pub(super) fn schedule(&mut self, start: Instant, duration: Duration) -> bool {
-        if self.request.is_some() {
+        let Some(pacing) = &mut self.pacing else {
+            return false;
+        };
+        if pacing.request.is_some() {
             return false;
         }
-        self.request = Some((start.saturating_duration_since(self.epoch), duration));
+        pacing.request = Some((start.saturating_duration_since(pacing.epoch), duration));
         true
     }
 
-    fn deadline(&self) -> Option<Duration> {
-        let (start, _) = self.request?;
-        Some(self.pacer.next_deadline().unwrap_or(start).max(start))
-    }
-
     pub(super) fn next_deadline(&self) -> Option<Instant> {
-        self.epoch.checked_add(self.deadline()?)
+        let pacing = self.pacing.as_ref()?;
+        pacing.epoch.checked_add(pacing.deadline()?)
     }
 
     pub(super) fn frame_if_due(&self) -> Option<AnimationFrame> {
-        let now = self.epoch.elapsed();
-        if now < self.deadline()? {
+        let pacing = self.pacing.as_ref()?;
+        let now = pacing.epoch.elapsed();
+        if now < pacing.deadline()? {
             return None;
         }
-        let (start, duration) = self.request?;
+        let (start, duration) = pacing.request?;
         let elapsed = now - start;
         Some(if elapsed >= duration {
             AnimationFrame::Final
@@ -118,20 +127,33 @@ impl SwapChain {
         device: &ID3D11Device,
         frame: AnimationFrame,
     ) -> Result<Presentation, RenderError> {
-        // Measure actual calls to Present, after scene construction and draw.
-        let submit_at = self.epoch.elapsed();
+        let pacing = self.pacing.as_ref().expect("paced frame");
+        let submit_at = pacing.epoch.elapsed();
+        let outcome = self.submit(device)?;
+        let pacing = self.pacing.as_mut().expect("paced frame");
+        pacing.pacer.record_submit(submit_at);
+        if frame == AnimationFrame::Final {
+            pacing.request = None;
+        }
+        Ok(outcome)
+    }
+
+    pub(super) fn submit(&self, device: &ID3D11Device) -> Result<Presentation, RenderError> {
         // SAFETY: only the owner thread presents to this private window.
         let hr = unsafe { self.chain.Present(1, DXGI_PRESENT(0)) };
         hr.ok()
             .map_err(|e| RenderError::native("Present(1, 0)", e, Some(device)))?;
-        self.pacer.record_submit(submit_at);
-        if frame == AnimationFrame::Final {
-            self.request = None;
-        }
         Ok(if hr == DXGI_STATUS_OCCLUDED {
             Presentation::Occluded
         } else {
             Presentation::Submitted
         })
+    }
+}
+
+impl FrameSchedule {
+    fn deadline(&self) -> Option<Duration> {
+        let (start, _) = self.request?;
+        Some(self.pacer.next_deadline().unwrap_or(start).max(start))
     }
 }

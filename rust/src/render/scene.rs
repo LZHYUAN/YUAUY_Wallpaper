@@ -7,6 +7,8 @@ use crate::{
         legacy_math::{progress_at, sample},
         startup::StartupLayer,
     },
+    app_state::scene_model::{SceneFrame, SceneImage, SceneLayer},
+    image_queue::ImageClaim,
     monitor::MonitorBounds,
 };
 
@@ -78,10 +80,25 @@ impl<'a, T> Scene<'a, T> {
         &self.quads
     }
 
+    #[cfg(windows)]
+    pub(super) fn map_images<'b, U>(self, mut map: impl FnMut(&T) -> &'b U) -> Scene<'b, U> {
+        Scene {
+            output: self.output,
+            quads: self
+                .quads
+                .into_iter()
+                .map(|quad| Quad {
+                    image: quad.image.map(&mut map),
+                    vertices: quad.vertices,
+                })
+                .collect(),
+        }
+    }
+
     /// Append a centered, opaque white frame with the photo composited inside it.
     pub fn draw_centered(&mut self, picture: &'a Picture<T>) -> Result<(), SceneError> {
         let geometry = self.fit(picture)?;
-        self.centered(picture, geometry, self.output.center().into());
+        self.centered(&picture.image, geometry, self.output.center().into());
         Ok(())
     }
 
@@ -92,7 +109,7 @@ impl<'a, T> Scene<'a, T> {
         motion: LegacyMotion,
     ) -> Result<(), SceneError> {
         let geometry = self.fit(picture)?;
-        self.old(picture, geometry, motion.committed());
+        self.old(&picture.image, geometry, motion.committed());
         Ok(())
     }
 
@@ -110,8 +127,8 @@ impl<'a, T> Scene<'a, T> {
             }
             AnimationFrame::Final => {
                 let (old_geometry, new_geometry) = (self.fit(old)?, self.fit(new)?);
-                self.old(old, old_geometry, motion.committed());
-                self.centered(new, new_geometry, self.output.center().into());
+                self.old(&old.image, old_geometry, motion.committed());
+                self.centered(&new.image, new_geometry, self.output.center().into());
                 Ok(())
             }
         }
@@ -124,9 +141,9 @@ impl<'a, T> Scene<'a, T> {
         frame: LegacyFrame,
     ) -> Result<(), SceneError> {
         let (old_geometry, new_geometry) = (self.fit(old)?, self.fit(new)?);
-        self.old(old, old_geometry, frame.old);
+        self.old(&old.image, old_geometry, frame.old);
         if matches!(frame.phase, Phase::NewWithWhiteCover | Phase::NewFull) {
-            self.centered(new, new_geometry, self.output.center().into());
+            self.centered(&new.image, new_geometry, self.output.center().into());
         }
         if let Some(rect) = frame.white_rect(self.output, new_geometry) {
             self.push(rect.map(f64::from), &|p| p, None, FULL_UV, WHITE);
@@ -143,9 +160,11 @@ impl<'a, T> Scene<'a, T> {
         let previous_len = self.quads.len();
         for layer in layers {
             let result = match layer {
-                StartupLayer::Background { image, rect } => self.cover(image, rect),
+                StartupLayer::Background { image, rect } => {
+                    self.cover(&image.image, image.size, rect)
+                }
                 StartupLayer::Main { image, center } => self.fit(image).map(|geometry| {
-                    self.centered(image, geometry, center);
+                    self.centered(&image.image, geometry, center);
                 }),
             };
             if result.is_err() {
@@ -160,8 +179,8 @@ impl<'a, T> Scene<'a, T> {
         BitmapGeometry::fit(self.output, picture.size).ok_or(SceneError::InvalidPictureGeometry)
     }
 
-    fn cover(&mut self, picture: &'a Picture<T>, rect: [f64; 4]) -> Result<(), SceneError> {
-        let [iw, ih] = picture.size.map(f64::from);
+    fn cover(&mut self, image: &'a T, size: [u32; 2], rect: [f64; 4]) -> Result<(), SceneError> {
+        let [iw, ih] = size.map(f64::from);
         let [x, y, width, height] = rect;
         if iw == 0.0 || ih == 0.0 || width <= 0.0 || height <= 0.0 {
             return Err(SceneError::InvalidPictureGeometry);
@@ -179,25 +198,25 @@ impl<'a, T> Scene<'a, T> {
         self.push(
             rect,
             &|p| p,
-            Some(&picture.image),
+            Some(image),
             [u as f32, v as f32, (1.0 - u) as f32, (1.0 - v) as f32],
             WHITE,
         );
         Ok(())
     }
 
-    fn centered(&mut self, picture: &'a Picture<T>, geometry: BitmapGeometry, center: [i64; 2]) {
+    fn centered(&mut self, image: &'a T, geometry: BitmapGeometry, center: [i64; 2]) {
         let [width, height] = geometry.size();
         let origin = [
             center[0] - i64::from(width / 2),
             center[1] - i64::from(height / 2),
         ];
-        self.framed(picture, geometry, &|[x, y]| {
+        self.framed(image, geometry, &|[x, y]| {
             [origin[0] as f64 + x, origin[1] as f64 + y]
         });
     }
 
-    fn old(&mut self, picture: &'a Picture<T>, geometry: BitmapGeometry, old: OldPictureTransform) {
+    fn old(&mut self, image: &'a T, geometry: BitmapGeometry, old: OldPictureTransform) {
         let (cx, cy) = self.output.center();
         let center = [cx as f64 + f64::from(old.dx), cy as f64 + f64::from(old.dy)];
         let [width, height] = geometry.size().map(f64::from);
@@ -208,7 +227,7 @@ impl<'a, T> Scene<'a, T> {
             let y = (y - height / 2.0) * scale;
             [center[0] + x * cos - y * sin, center[1] + x * sin + y * cos]
         };
-        self.framed(picture, geometry, &transform);
+        self.framed(image, geometry, &transform);
         if old.black_alpha != 0 {
             self.push(
                 [0.0, 0.0, width, height],
@@ -222,7 +241,7 @@ impl<'a, T> Scene<'a, T> {
 
     fn framed(
         &mut self,
-        picture: &'a Picture<T>,
+        image: &'a T,
         geometry: BitmapGeometry,
         transform: &impl Fn([f64; 2]) -> [f64; 2],
     ) {
@@ -231,7 +250,7 @@ impl<'a, T> Scene<'a, T> {
         self.push(
             geometry.image_rect().map(f64::from),
             transform,
-            Some(&picture.image),
+            Some(image),
             FULL_UV,
             WHITE,
         );
@@ -271,5 +290,76 @@ impl<'a, T> Scene<'a, T> {
             image,
             vertices: [tl, tr, bl, bl, tr, br],
         });
+    }
+}
+
+impl<'a, T: SceneImage> Scene<'a, ImageClaim<T>> {
+    /// Convert a logical runtime submission using the same geometry as the
+    /// standalone renderer. Quad image references keep their claim identity.
+    pub fn from_frame(output: MonitorBounds, frame: SceneFrame<'a, T>) -> Result<Self, SceneError> {
+        let mut scene = Self::new(output)?;
+        for layer in frame.layers {
+            match layer {
+                SceneLayer::Tile { image, rect } => {
+                    validate_rect(rect)?;
+                    scene.cover(image, image.image.pixel_size(), rect)?;
+                }
+                SceneLayer::Framed {
+                    image,
+                    geometry,
+                    transform,
+                } => {
+                    if BitmapGeometry::fit(output, image.image.pixel_size()) != Some(geometry) {
+                        return Err(SceneError::InvalidPictureGeometry);
+                    }
+                    if let Some(old) = transform {
+                        if ![old.dx, old.dy, old.rotation_degrees, old.scale]
+                            .into_iter()
+                            .all(f32::is_finite)
+                            || old.scale <= 0.0
+                        {
+                            return Err(SceneError::InvalidPictureGeometry);
+                        }
+                        scene.old(image, geometry, old);
+                    } else {
+                        scene.centered(image, geometry, output.center().into());
+                    }
+                }
+                SceneLayer::White { rect } => {
+                    let rect = rect.map(f64::from);
+                    validate_rect(rect)?;
+                    scene.push(rect, &|p| p, None, FULL_UV, WHITE);
+                }
+            }
+        }
+        // Finite inputs can still overflow when converted to clip coordinates.
+        if scene
+            .quads
+            .iter()
+            .flat_map(|quad| &quad.vertices)
+            .any(|vertex| {
+                !vertex
+                    .position
+                    .into_iter()
+                    .chain(vertex.uv)
+                    .all(f32::is_finite)
+            })
+        {
+            return Err(SceneError::InvalidPictureGeometry);
+        }
+        Ok(scene)
+    }
+}
+
+fn validate_rect([x, y, width, height]: [f64; 4]) -> Result<(), SceneError> {
+    if [x, y, width, height, x + width, y + height]
+        .into_iter()
+        .all(f64::is_finite)
+        && width >= 0.0
+        && height >= 0.0
+    {
+        Ok(())
+    } else {
+        Err(SceneError::InvalidPictureGeometry)
     }
 }

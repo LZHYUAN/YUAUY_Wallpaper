@@ -35,6 +35,9 @@ use crate::{
     pacing::{DEFAULT_MAX_FPS, FramePacer, PacingError},
 };
 
+mod scene_sink;
+pub use scene_sink::OwnedSceneSink;
+
 pub use super::swapchain::Presentation;
 use super::{
     RenderBackend,
@@ -50,6 +53,7 @@ pub enum RenderError {
     Image(ImageDecodeError),
     Scene(SceneError),
     ForeignTexture,
+    InvalidClaimIdentity,
     VertexBufferTooLarge,
     Pacing(PacingError),
     MissingOutput(&'static str),
@@ -106,6 +110,7 @@ impl std::error::Error for RenderError {}
 pub struct Texture {
     view: ID3D11ShaderResourceView,
     device: ID3D11Device,
+    size: [u32; 2],
 }
 
 /// One fixed-size, thread-affine test output. Drop GPU bindings and the swap
@@ -137,13 +142,16 @@ impl OwnedRenderer {
         refresh_hz: f64,
         max_fps: u32,
     ) -> Result<Self, RenderError> {
-        if size
-            .into_iter()
-            .any(|axis| !(1..=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION).contains(&axis))
-        {
-            return Err(RenderError::InvalidSurfaceSize);
-        }
         let pacer = FramePacer::new(refresh_hz, max_fps).map_err(RenderError::Pacing)?;
+        Self::create_hidden(size, backend, Some(pacer))
+    }
+
+    fn create_hidden(
+        size: [u32; 2],
+        backend: RenderBackend,
+        pacer: Option<FramePacer>,
+    ) -> Result<Self, RenderError> {
+        Self::validate_surface_size(size)?;
         // SAFETY: create a top-level HWND on this thread with no visibility,
         // parent or external handle. STATIC is a predefined Win32 class.
         let window = unsafe {
@@ -186,21 +194,34 @@ impl OwnedRenderer {
         })
     }
 
+    fn validate_surface_size(size: [u32; 2]) -> Result<(), RenderError> {
+        if size
+            .into_iter()
+            .any(|axis| !(1..=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION).contains(&axis))
+        {
+            return Err(RenderError::InvalidSurfaceSize);
+        }
+        Ok(())
+    }
+
     pub fn backend(&self) -> RenderBackend {
         self.backend
     }
 
     pub fn upload(&self, image: &DecodedImage) -> Result<Picture<Texture>, RenderError> {
+        let texture = self.upload_texture(image)?;
+        Ok(Picture::new(texture, [image.width, image.height]))
+    }
+
+    fn upload_texture(&self, image: &DecodedImage) -> Result<Texture, RenderError> {
         let (bytes, pitch) = image.premultiplied_rgba().map_err(RenderError::Image)?;
         let size = [image.width, image.height];
         let view = texture_view(&self.device, size, pitch, &bytes)?;
-        Ok(Picture::new(
-            Texture {
-                view,
-                device: self.device.clone(),
-            },
+        Ok(Texture {
+            view,
+            device: self.device.clone(),
             size,
-        ))
+        })
     }
 
     pub fn reconfigure_pacing(&mut self, refresh_hz: f64, max_fps: u32) -> Result<(), PacingError> {
@@ -231,6 +252,12 @@ impl OwnedRenderer {
         let scene = build(frame).map_err(RenderError::Scene)?;
         self.draw(&scene)?;
         self.swap.present(&self.device, frame).map(Some)
+    }
+
+    /// Submit a scene directly using Present(1, 0). The caller owns the deadline.
+    pub fn submit(&mut self, scene: &Scene<'_, Texture>) -> Result<Presentation, RenderError> {
+        self.draw(scene)?;
+        self.swap.submit(&self.device)
     }
 
     fn draw(&mut self, scene: &Scene<'_, Texture>) -> Result<(), RenderError> {

@@ -36,6 +36,7 @@ rand = "=0.10.3"
 tempfile = "=3.27.0"
 
 [target.'cfg(windows)'.dependencies]
+tempfile = "=3.27.0"
 # Enable only audited API families; no WinRT/GUI framework or alternate renderer.
 windows = { version = "=0.62.2", default-features = false, features = [
     "std",

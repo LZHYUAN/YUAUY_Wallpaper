@@ -52,13 +52,18 @@ pub use wic::WicDecoder;
 
 #[cfg(any(windows, test))]
 impl DecodedImage {
-    /// Repack the straight RGBA rows and premultiply before GPU filtering.
-    pub(super) fn premultiplied_rgba(&self) -> Result<(Vec<u8>, u32), ImageDecodeError> {
+    pub(super) fn validated_layout(&self) -> Result<(u32, usize), ImageDecodeError> {
         let (pitch, len) = input::rgba_layout(self.width, self.height)?;
         let required = u64::from(self.stride) * u64::from(self.height - 1) + u64::from(pitch);
         if self.stride < pitch || required > self.rgba.len() as u64 {
             return Err(ImageDecodeError::LimitsExceeded);
         }
+        Ok((pitch, len))
+    }
+
+    /// Repack the straight RGBA rows and premultiply before GPU filtering.
+    pub(super) fn premultiplied_rgba(&self) -> Result<(Vec<u8>, u32), ImageDecodeError> {
+        let (pitch, len) = self.validated_layout()?;
         let mut bytes = input::zeroed_buffer(len)?;
         for (row, output) in bytes.chunks_exact_mut(pitch as usize).enumerate() {
             let start = row * self.stride as usize;

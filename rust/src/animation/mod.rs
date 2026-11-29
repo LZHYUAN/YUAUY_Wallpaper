@@ -81,6 +81,16 @@ impl AnimationTimeline {
         now: Duration,
         present: impl FnOnce(AnimationFrame) -> Result<(), E>,
     ) -> Result<bool, E> {
+        self.present_if_due_with_completion(now, |frame| present(frame).map(|()| now))
+    }
+
+    /// A synchronous native submission may block. Use the completion time
+    /// for the next deadline while sampling animation progress at frame start.
+    pub(crate) fn present_if_due_with_completion<E>(
+        &mut self,
+        now: Duration,
+        present: impl FnOnce(AnimationFrame) -> Result<Duration, E>,
+    ) -> Result<bool, E> {
         let Some(active) = self.active else {
             return Ok(false);
         };
@@ -93,11 +103,31 @@ impl AnimationTimeline {
         } else {
             AnimationFrame::Active { elapsed }
         };
-        present(frame)?;
-        self.pacer.record_submit(now);
+        let submitted_at = present(frame)?;
+        self.pacer.record_submit(submitted_at);
         if frame == AnimationFrame::Final {
             self.active = None;
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocking_submission_sets_the_next_deadline_without_changing_progress() {
+        let mut timeline = AnimationTimeline::new(60.0, 25).unwrap();
+        timeline.start(Duration::ZERO, Duration::from_secs(1));
+        let started = Duration::from_millis(20);
+        let completed = Duration::from_millis(65);
+        timeline
+            .present_if_due_with_completion(started, |frame| {
+                assert_eq!(frame, AnimationFrame::Active { elapsed: started });
+                Ok::<_, ()>(completed)
+            })
+            .unwrap();
+        assert_eq!(timeline.next_deadline(), Some(Duration::from_millis(105)));
     }
 }

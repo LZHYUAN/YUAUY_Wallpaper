@@ -504,9 +504,9 @@ where
                 let mut active = false;
                 for monitor in self.scenes.topology().records().to_vec() {
                     let output = self.scenes.get_mut(&monitor.id).unwrap();
-                    output
-                        .timeline
-                        .present_if_due(self.clock.elapsed(), |frame| {
+                    output.timeline.present_if_due_with_completion(
+                        self.clock.elapsed(),
+                        |frame| {
                             let view = match frame {
                                 AnimationFrame::Active { elapsed } => View::Opening(elapsed),
                                 AnimationFrame::Final => View::Static,
@@ -514,8 +514,9 @@ where
                             self.sink
                                 .present(&monitor, output.scene.frame(monitor.bounds, view))?;
                             output.scene.last = Some(view);
-                            Ok(())
-                        })?;
+                            Ok(self.clock.elapsed())
+                        },
+                    )?;
                     active |= output.timeline.next_deadline().is_some();
                 }
                 if !active {
@@ -537,7 +538,7 @@ where
                 let output = self.scenes.get_mut(id).unwrap();
                 output
                     .timeline
-                    .present_if_due(self.clock.elapsed(), |frame| {
+                    .present_if_due_with_completion(self.clock.elapsed(), |frame| {
                         match frame {
                             AnimationFrame::Active { elapsed } => {
                                 self.sink.present(
@@ -560,7 +561,7 @@ where
                                 output.scene.commit(transition);
                             }
                         }
-                        Ok(())
+                        Ok(self.clock.elapsed())
                     })?;
                 if output.timeline.next_deadline().is_none() {
                     self.finish_animation();
