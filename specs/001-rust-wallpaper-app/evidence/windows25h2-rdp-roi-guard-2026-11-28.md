@@ -33,4 +33,27 @@ At 2026-11-28T15:35:10Z the owner had closed RDP and entered the Hyper-V console
 
 Diagnostic controller `c0c9786` adds the opt-in `-ExperimentalIgnoreCuaOverlay` mode. Both WindowsEnv and [Windows CI](https://github.com/LZHYUAN/YUAUY_Wallpaper/actions/runs/46204562158) passed 87 fixture cases. The experiment excludes the exact top-level `cua-driver`/`Cua.AgentCursorOverlay` identity from candidate geometry; it never changes the overlay, assumes transparency, or claims formal visual/host acceptance. Inventory confirmed HWND `0x20042`, PID 10972, global alpha query failed. The ordinary Notepad and Windows Terminal windows were verified minimized through their normal UI; no Explorer restart or private message was issued.
 
-On Windows build 26200.9974, active console session 1, the existing WorkerW remained eligible. The guarded probe at ROI `(32,0)` (220x190) ran for 3000 ms from 2026-11-29T00:05:40Z. It recorded 181 successful Presents, zero busy, verified sibling order, owned-window destruction and exit 0. Two before PNGs and the after PNG shared SHA-256 `37A055000F6F64A998FA86DA8B0D2B97605BA3048C79EE43F78F1A0752065784`. Both live PNGs shared SHA-256 `DA9F2236011113E647AFC3E1D5D2E65D52F41A902F0D7FFD483D72034E61D747`. Each live capture had 38,500 newly exact marker pixels (92.1053% of 41,800), 1,012 other changed pixels, and 2,288 unchanged pixels. The experimental controller exited 2 with `EXPERIMENTAL_CUA_OVERLAY_UNVERIFIED`, diagnostic outcome `BLOCKED`, because other changed colors remain unexplained. The raw samples are retained locally in `YUAUY-acceptance-c0c9786/console-experimental/dcomp-20261129T000540Z-9f5094a826d944b49c21b0aa044352ca` under the Windows user temporary directory. The result demonstrates visible pixels on the local console, not verified icon preservation, an unobstructed formal sample or restart recovery. Foundation Gate and T037 remain blocked.
+On Windows build 26200.9974, active console session 1, the existing WorkerW remained eligible. The guarded probe at ROI `(32,0)` (220x190) ran for 3000 ms from 2026-11-29T00:05:40Z. It recorded 181 successful Presents, zero busy, verified sibling order, owned-window destruction and exit 0. Two before PNGs and the after PNG shared SHA-256 `37A055000F6F64A998FA86DA8B0D2B97605BA3048C79EE43F78F1A0752065784`. Both live PNGs shared SHA-256 `DA9F2236011113E647AFC3E1D5D2E65D52F41A902F0D7FFD483D72034E61D747`. Each live capture had 38,500 newly exact marker pixels (92.1053% of 41,800), 1,012 other changed pixels, and 2,288 unchanged pixels. The experimental controller exited 2 with `EXPERIMENTAL_CUA_OVERLAY_UNVERIFIED`, diagnostic outcome `BLOCKED`, because 1,012 changed pixels had colors other than the marker. The raw samples are retained locally in `YUAUY-acceptance-c0c9786/console-experimental/dcomp-20261129T000540Z-9f5094a826d944b49c21b0aa044352ca` under the Windows user temporary directory. The result demonstrates visible pixels on the local console, not verified icon preservation, an unobstructed formal sample or restart recovery. Foundation Gate and T037 remain blocked.
+
+### Console pixel and icon readback
+
+A fresh local readback of the two identical live PNGs found all 3,300 non-marker pixels in the first four columns of the grid of 10 × 10 pixel cells. Deviations clustered in ROI-local rows 0–79 and 100–189. All remaining pixels matched ARGB `FFF208BF`. The histogram was dominated by darker magenta values consistent with scaled marker colors, including `FFB60690`, `FFC5079C`, `FF790460`, and `FFD507A8`.
+
+A separate desktop UI Automation readback of Explorer's Progman list items reported the following physical screen bounds.
+
+| Desktop list item | X bounds | Y bounds |
+| --- | --- | --- |
+| Recycle Bin | 0–78 | 5–75 |
+| Edge | 0–78 | 103–188 |
+
+The other reported items were below the two clusters or at x=936. For the original ROI beginning at screen (32,0), the two clusters overlap the observed icon column at the corresponding heights. The locations and colors are consistent with foreground desktop icons affecting the sample. This run leaves icon click-through and Explorer restart recovery unverified. Foundation Gate and T037 remain blocked.
+
+The independently observed layout nominated a 220 × 190 background rectangle at Progman client (128,64). Use it only if a fresh same-session icon check and the Progman client-to-screen mapping confirm clearance. From `rust/`, the exact command for the nominated console ROI with the same CUA experiment is:
+
+```powershell
+powershell.exe -NoProfile -File .\scripts\desktop-dcomp-evidence.ps1 -RunLocal `
+    -ExperimentalIgnoreCuaOverlay -NominatedClientPosition '128,64' `
+    -ProbePath .\target\x86_64-pc-windows-msvc\release\probe_desktop_dcomp.exe
+```
+
+The nominated position is pending a console run. [Nomination and preflight rules](../../../rust/scripts/desktop-dcomp-evidence.md#nominated-background-roi).

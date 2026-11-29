@@ -9,6 +9,8 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Inventory')][switch] $InventoryBlockers,
     [Parameter(ParameterSetName = 'Local')]
     [Parameter(ParameterSetName = 'Inventory')][switch] $ExperimentalIgnoreCuaOverlay,
+    [Parameter(ParameterSetName = 'Local')]
+    [ValidatePattern('\A[0-9]+,[0-9]+\z')][string] $NominatedClientPosition,
     [Parameter(Mandatory, ParameterSetName = 'SelfTest')][switch] $SelfTest
 )
 
@@ -260,7 +262,15 @@ try {
     Assert-ExistingWorkerW $report.Inspection.ExitCode (Get-Content -LiteralPath (Join-Path $runDirectory 'inspect.stdout.txt'))
 
     if (-not $rdp) {
-        $desktop = [YuauyDesktopEvidence]::SelectDesktop($rdp, $excludedCuaOverlays)
+        if ($PSBoundParameters.ContainsKey('NominatedClientPosition')) {
+            $coordinates = $NominatedClientPosition.Split(',')
+            $clientX = [int]::Parse($coordinates[0], [Globalization.CultureInfo]::InvariantCulture)
+            $clientY = [int]::Parse($coordinates[1], [Globalization.CultureInfo]::InvariantCulture)
+            $report.NominatedClientPosition = [ordered]@{ X = $clientX; Y = $clientY }
+            $desktop = [YuauyDesktopEvidence]::SelectNominatedConsoleDesktop($clientX, $clientY, $excludedCuaOverlays)
+        } else {
+            $desktop = [YuauyDesktopEvidence]::SelectDesktop($rdp, $excludedCuaOverlays)
+        }
         $report.Desktop = $desktop | Select-Object Topology, ProbeWindow, X, Y, Width, Height, ClientX, ClientY
     }
     $baseline = Save-Sample 'before-1' 'before' $false

@@ -456,6 +456,15 @@ public static class YuauyDesktopEvidence
         return best.Value;
     }
 
+    public static Rect MapNominatedRoi(Rect screenClient, int clientX, int clientY)
+    {
+        Require(clientX >= 0 && clientY >= 0 && (long)clientX + Width <= int.MaxValue &&
+            (long)clientY + Height <= int.MaxValue, "Invalid nominated Progman client position.");
+        int x = checked(screenClient.Left + clientX);
+        int y = checked(screenClient.Top + clientY);
+        return new Rect(x, y, checked(x + Width), checked(y + Height));
+    }
+
     static Rect? FindRoi(Rect client, Rect worker, Rect[] monitors, Rect[] topLevel, Rect[] children, out int eligible)
     {
         var blockers = new List<Rect>(topLevel.Length + children.Length);
@@ -521,6 +530,11 @@ public static class YuauyDesktopEvidence
         return Observe(0, rdp, null, excludedCuaOverlays);
     }
 
+    public static Observation SelectNominatedConsoleDesktop(int clientX, int clientY, List<Blocker> excludedCuaOverlays)
+    {
+        return Observe(0, false, null, null, excludedCuaOverlays, new Point { X = clientX, Y = clientY });
+    }
+
     public static Observation Observe(int probePid, bool rdp, Observation pinned)
     {
         return Observe(probePid, rdp, pinned, null, null);
@@ -544,14 +558,14 @@ public static class YuauyDesktopEvidence
     }
 
     static Observation Observe(int probePid, bool rdp, Observation pinned, BlockerInventory inventory,
-        List<Blocker> excludedCuaOverlays)
+        List<Blocker> excludedCuaOverlays, Point? nominated = null)
     {
         // Passing an audit list opts this console observation into geometry-only exclusion.
         Require(!rdp || excludedCuaOverlays == null, "Experimental CUA exclusion requires the console.");
         // Physical coordinates for this thread only, restored on every path.
         IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4)); // PER_MONITOR_AWARE_V2
         Require(previous != IntPtr.Zero, "Physical DPI context unavailable.");
-        try { return ObservePhysical(probePid, rdp, pinned, inventory, excludedCuaOverlays); }
+        try { return ObservePhysical(probePid, rdp, pinned, inventory, excludedCuaOverlays, nominated); }
         finally
         {
             Require(SetThreadDpiAwarenessContext(previous) != IntPtr.Zero, "DPI context restore failed.");
@@ -559,7 +573,7 @@ public static class YuauyDesktopEvidence
     }
 
     static Observation ObservePhysical(int probePid, bool rdp, Observation pinned, BlockerInventory inventory,
-        List<Blocker> excludedCuaOverlays)
+        List<Blocker> excludedCuaOverlays, Point? nominated)
     {
         uint caller = ProcessSession(GetCurrentProcessId());
         RdpSession session = null;
@@ -597,12 +611,18 @@ public static class YuauyDesktopEvidence
         Rect workerBounds = Bounds(workerw);
         Rect screenWorkerClient = ScreenClient(workerw, out workerClient);
         Rect screenWorker = screenWorkerClient.Intersect(workerBounds);
-        Rect roi = pinned == null ? screenClient.Intersect(screenWorker) :
-            new Rect(pinned.X, pinned.Y, checked(pinned.X + Width), checked(pinned.Y + Height));
+        Rect roi;
         if (pinned != null)
+            roi = new Rect(pinned.X, pinned.Y, checked(pinned.X + Width), checked(pinned.Y + Height));
+        else if (nominated.HasValue)
+            roi = MapNominatedRoi(screenClient, nominated.Value.X, nominated.Value.Y);
+        else
+            roi = screenClient.Intersect(screenWorker);
+        if (pinned != null || nominated.HasValue)
         {
-            Require(screenClient.Contains(roi), "Pinned ROI exceeds the Progman client.");
-            Require(screenWorker.Contains(roi), "Pinned ROI exceeds the WorkerW bounds.");
+            string kind = pinned != null ? "Pinned" : "Nominated";
+            Require(screenClient.Contains(roi), kind + " ROI exceeds the Progman client.");
+            Require(screenWorker.Contains(roi), kind + " ROI exceeds the WorkerW bounds.");
         }
         List<Rect> topLevel, children;
         ReadBlockers(progman, defview, workerw, probe, roi, inventory, excludedCuaOverlays, out topLevel, out children);
@@ -617,10 +637,13 @@ public static class YuauyDesktopEvidence
             if (!inventory.Roi.HasValue) return null;
             roi = inventory.Roi.Value;
         }
-        else if (pinned == null)
+        else if (pinned == null && !nominated.HasValue)
             roi = SelectRoi(screenClient, screenWorker, MonitorBounds(), topLevelBounds, childBounds);
         CheckOcclusion(roi, topLevelBounds, childBounds);
         Point position = ClientPosition(progman, roi, client);
+        if (nominated.HasValue)
+            Require(position.X == nominated.Value.X && position.Y == nominated.Value.Y,
+                "Nominated Progman client position changed during physical mapping.");
 
         IntPtr monitor = MonitorFromRect(ref roi, 0); // MONITOR_DEFAULTTONULL
         var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };

@@ -38,6 +38,19 @@ Assert-Blocked '-RunLocal or -RunRdpDiagnostic' { & $controller -ProbePath 'fixt
 Assert-Blocked '-RunLocal or -RunRdpDiagnostic' { & $controller -RunRdpDiagnostic:$false -ProbePath 'fixture.exe' }
 $count += 4
 
+$nominationSets = @($sets | Where-Object { 'NominatedClientPosition' -in $_.Parameters.Name })
+if ($nominationSets.Count -ne 1 -or $nominationSets[0].Name -ne 'Local' -or
+    ($nominationSets[0].Parameters | Where-Object Name -eq 'NominatedClientPosition').IsMandatory) {
+    throw 'ROI nomination must be optional and available only for console render.'
+}
+Assert-Blocked '-RunLocal or -RunRdpDiagnostic' {
+    & $controller -NominatedClientPosition '128,64' -ProbePath 'fixture.exe'
+}
+Assert-Blocked 'NominatedClientPosition' {
+    & $controller -RunLocal -NominatedClientPosition '128,-64' -ProbePath 'fixture.exe'
+}
+$count += 3
+
 $inventorySet = $sets | Where-Object Name -eq 'Inventory'
 $inventorySwitch = $inventorySet.Parameters | Where-Object Name -eq 'InventoryBlockers'
 if (-not $inventorySwitch.IsMandatory -or
@@ -257,6 +270,20 @@ Assert-Blocked '0 monitor intersections of sufficient size' {
 }
 $count++
 $left = New-RoiFixtureRect -1024 -100 0 668
+$nominated = [YuauyDesktopEvidence]::MapNominatedRoi($left, 128, 64)
+if ($nominated.ToString() -cne '-896,-36,-676,154') {
+    throw 'Nominated ROI did not preserve client coordinates and size at a negative screen origin.'
+}
+[YuauyDesktopEvidence]::CheckOcclusion($nominated, @($overlay), @())
+$guardedChild = New-RoiFixtureRect -980 -36 -927 24
+Assert-Blocked 'Progman child or its guard band' {
+    [YuauyDesktopEvidence]::CheckOcclusion($nominated, @($overlay), @($guardedChild))
+}
+Assert-Blocked 'Invalid nominated' {
+    [YuauyDesktopEvidence]::MapNominatedRoi($left, [int]::MaxValue, 0)
+}
+$count += 3
+
 $desktopBounds = New-RoiFixtureRect -1024 -100 1920 1080
 $roi = [YuauyDesktopEvidence]::SelectRoi($desktopBounds, $desktopBounds, @($full, $left), @($overlay), @())
 $reordered = [YuauyDesktopEvidence]::SelectRoi($desktopBounds, $desktopBounds, @($left, $full), @($overlay), @())
