@@ -30,6 +30,23 @@ powershell.exe -NoProfile -File .\scripts\desktop-dcomp-evidence.ps1 -RunLocal `
 
 The controller records the requested client position and maps it to the physical desktop. The same preflight checks apply, including fit in the Progman client and WorkerW bounds, containment in one monitor, and the existing window occlusion rules. If a check fails, the run blocks at that position. The controller pins the resulting topology and coordinates for the usual checks around every sample. Icon-item geometry is an independent observation, and any icon-induced pixel changes are scored by the usual exact-marker and other-changed-pixel rules. The nomination can also be used with the separately opted-in CUA overlay experiment, with its existing result and exit codes. [Console readback and candidate coordinates](../../specs/001-rust-wallpaper-app/evidence/windows25h2-rdp-roi-guard-2026-11-28.md#console-pixel-and-icon-readback).
 
+## Opt-in icon selection witness
+
+Run locally from `rust/` in the active, unlocked Windows console. Use the trusted release probe. Leave the target at physical screen point (39,140) unselected before starting. Keep the launcher and other windows clear of the ROI and its existing guard band. After `ICON_WITNESS_READY`, have the CUA operator single-click (39,140) once through the ordinary desktop UI. The optional launch delay provides time to coordinate before the probe starts. The render duration is 10000 ms.
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -MTA -File .\scripts\desktop-dcomp-evidence.ps1 -RunLocal `
+    -WitnessIconSelection -NominatedClientPosition '32,0' -LaunchDelaySeconds 10 `
+    -ExperimentalIgnoreCuaOverlay `
+    -ProbePath .\target\x86_64-pc-windows-msvc\release\probe_desktop_dcomp.exe
+```
+
+The witness starts at the unique visible Explorer-owned `SysListView32` direct child of the verified `SHELLDLL_DefView` in the same active console session. It uses UI Automation to locate exactly one visible ListItem with a physical bounding rectangle containing the point and reads `SelectionItemPattern.Current.IsSelected`. Each read refreshes the target and checks its runtime ID and rectangle. The existing pinned topology, probe ownership, sibling order and occlusion checks surround each read. An unavailable provider, ambiguous target, changed identity or overlapping window blocks the witness. The script issues no input or selection commands and takes no screenshots. [UI Automation FromHandle](https://learn.microsoft.com/en-us/dotnet/api/system.windows.automation.automationelement.fromhandle?view=netframework-4.8), [UI Automation coordinates](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-screenscaling), [IsSelected readback](https://learn.microsoft.com/en-us/dotnet/api/system.windows.automation.selectionitempattern.selectionitempatterninformation.isselected).
+
+Stdout and `evidence.json` include the last unselected and first selected read intervals, stopwatch frequency, owned HWND, probe PID and exit, and cleanup readback. Use the start tick of the last unselected read and the end tick of the first selected read as the outer transition bounds. UTC is provided for correlation. Polling cannot identify the instant of the click or establish its source, and the Present count covers the whole bounded run. A successful witness establishes a sampled state transition while the verified HWND was live. Icon appearance and marker pixels require separate evidence.
+
+With the explicit CUA experiment flag, success returns exit 3 and `EXPERIMENTAL_CUA_OVERLAY_UNVERIFIED` with `icon_witness=ICON_SELECTION_WITNESSED`. Omitting the flag applies strict occlusion and returns exit 0 on a successful witness. A failed witness returns exit 2. Host acceptance stays blocked and the aggregate icon status stays unverified in both modes. If preflight finds no items or no supported selection pattern, the local provider has supplied insufficient evidence and the probe is not launched.
+
 ## Read-only blocker inventory
 
 From Windows PowerShell 5.1 in the active console session, pass the standalone `-InventoryBlockers` switch. It uses the same desktop and Explorer topology checks, Z-order enumeration, 32-pixel guard band, and ROI search as console preflight. It writes JSON to stdout without launching the probe, capturing pixels, creating an evidence directory, or changing any window or session state.

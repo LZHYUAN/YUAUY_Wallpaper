@@ -1,6 +1,6 @@
 # T009 — WorkerW desktop-host feasibility probe
 
-**Latest status (2026-11-04): T009 probe/evidence work COMPLETE; WindowsEnv behind-icon D3D11 visual acceptance FAIL; Phase 2 Foundation Gate BLOCKED.** Earlier sections below record historical interim states; the authoritative final native-execution record is [T009/T019 closure](t009-t019-closure-2026-11-04.md). Checking the diagnostic work item does not approve the invisible desktop host.
+**Current status (2026-11-29).** T009 probe and evidence work is complete. The November 4 topology produced an invisible underlay. On build 26200.9974, a separate existing-WorkerW DirectComposition diagnostic rendered visible markers twice at a nominated background ROI, including on a replacement Explorer topology. Phase 2 remains **BLOCKED** with icon visibility and interaction, initialization, and supervised live host-loss recovery still open. [November 4 T009/T019 closure](t009-t019-closure-2026-11-04.md), [Replacement-topology evidence](windows25h2-rdp-roi-guard-2026-11-28.md#experimental-render-on-the-replacement-explorer-topology).
 
 ## Implemented behavior
 

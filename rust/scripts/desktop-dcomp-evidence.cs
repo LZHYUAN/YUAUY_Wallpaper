@@ -174,6 +174,8 @@ public static class YuauyDesktopEvidence
 
     public sealed class Observation
     {
+        internal uint ExplorerPid;
+        internal IntPtr DefView;
         public string Topology;
         public RdpSession Session;
         public long ProbeWindow;
@@ -520,6 +522,26 @@ public static class YuauyDesktopEvidence
         return IsWindowVisible(UniqueChild(progman, "STATIC", ProbeTitle));
     }
 
+    public static IntPtr GetConsoleIconList(Observation observed)
+    {
+        uint caller = ProcessSession(GetCurrentProcessId());
+        ValidateConsoleSession(caller, WTSGetActiveConsoleSessionId());
+        Require(caller != 0 && ProcessSession(observed.ExplorerPid) == caller,
+            "The verified Explorer must share the active console session.");
+        IntPtr defview = observed.DefView;
+        Require(IsWindowVisible(defview) && Owner(defview) == observed.ExplorerPid,
+            "The verified Explorer DefView is no longer available.");
+        IntPtr list = UniqueChild(defview, "SysListView32", null);
+        Require(list != IntPtr.Zero && IsWindowVisible(list) && Owner(list) == observed.ExplorerPid,
+            "A unique visible Explorer SysListView32 child under verified DefView is required.");
+        return list;
+    }
+
+    public static uint GetObservedExplorerPid(Observation observed)
+    {
+        return observed.ExplorerPid;
+    }
+
     public static Observation SelectDesktop(bool rdp)
     {
         return Observe(0, rdp, null);
@@ -662,6 +684,7 @@ public static class YuauyDesktopEvidence
             topology += String.Format(" work={0} flags={1}", info.Work, info.Flags);
         return new Observation {
             Topology = topology,
+            ExplorerPid = pid, DefView = defview,
             Session = session, ProbeWindow = probe.ToInt64(), X = roi.Left, Y = roi.Top, Width = Width, Height = Height,
             ClientX = position.X, ClientY = position.Y
         };

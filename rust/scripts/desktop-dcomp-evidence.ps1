@@ -11,12 +11,14 @@ param(
     [Parameter(ParameterSetName = 'Inventory')][switch] $ExperimentalIgnoreCuaOverlay,
     [Parameter(ParameterSetName = 'Local')]
     [ValidatePattern('\A[0-9]+,[0-9]+\z')][string] $NominatedClientPosition,
+    [Parameter(ParameterSetName = 'Local')][switch] $WitnessIconSelection,
+    [Parameter(ParameterSetName = 'Local')][ValidateRange(0, 60)][int] $LaunchDelaySeconds,
     [Parameter(Mandatory, ParameterSetName = 'SelfTest')][switch] $SelfTest
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$durationMs = 3000
+$durationMs = if ($WitnessIconSelection) { 10000 } else { 3000 }
 $experimentalCuaResult = 'EXPERIMENTAL_CUA_OVERLAY_UNVERIFIED'
 
 function Set-RenderResult($Report, [bool] $ChecksPassed, [bool] $Experimental) {
@@ -77,6 +79,12 @@ if ($env:OS -ne 'Windows_NT' -or $PSVersionTable.PSEdition -ne 'Desktop') {
 $rdp = $PSCmdlet.ParameterSetName -eq 'Rdp' -and $RunRdpDiagnostic.IsPresent
 if (-not $SelfTest -and -not $InventoryBlockers -and ((-not $RunLocal -and -not $rdp) -or -not $ProbePath)) {
     throw 'Pass -RunLocal or -RunRdpDiagnostic with -ProbePath for an already-built local probe, or pass -InventoryBlockers or -SelfTest.'
+}
+if ($WitnessIconSelection -and $NominatedClientPosition -cne '32,0') {
+    throw 'The icon witness requires -NominatedClientPosition 32,0.'
+}
+if ($PSBoundParameters.ContainsKey('LaunchDelaySeconds') -and -not $WitnessIconSelection) {
+    throw '-LaunchDelaySeconds requires -WitnessIconSelection.'
 }
 Add-Type -AssemblyName System.Drawing
 if (-not ('YuauyDesktopEvidence' -as [type])) {
@@ -238,6 +246,12 @@ $report = [ordered]@{
 }
 if ($rdp) { $report.SessionMode = 'RDP_DIAGNOSTIC' }
 if ($ExperimentalIgnoreCuaOverlay) { $report.ExcludedCuaOverlays = $excludedCuaOverlays }
+if ($WitnessIconSelection) {
+    $report.IconSelectionWitness = [ordered]@{
+        PointX = 39; PointY = 140; StopwatchFrequency = [Diagnostics.Stopwatch]::Frequency
+        LaunchDelaySeconds = $LaunchDelaySeconds; IconListWindow = $null; Window = $null; Transition = $null
+    }
+}
 $checksPassed = $false
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $attachment = $null
@@ -245,6 +259,10 @@ $probe = $null
 $baseline = $null
 $liveWindows = @()
 try {
+    if ($WitnessIconSelection) {
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+        . (Join-Path $PSScriptRoot 'desktop-icon-selection-witness.ps1')
+    }
     $version = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     $report.WindowsBuild = "$($version.CurrentBuildNumber).$($version.UBR)"
     $report.ProbeSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
@@ -273,15 +291,31 @@ try {
         }
         $report.Desktop = $desktop | Select-Object Topology, ProbeWindow, X, Y, Width, Height, ClientX, ClientY
     }
-    $baseline = Save-Sample 'before-1' 'before' $false
-    Start-Sleep -Milliseconds 250
-    $control = Save-Sample 'before-2' 'before' $false
-    if ($control.Pixels.Changed -ne 0) { throw 'ROI baseline is unstable.' }
+    if ($WitnessIconSelection) {
+        if ($desktop.X -gt 39 -or $desktop.X + $desktop.Width -le 39 -or
+            $desktop.Y -gt 140 -or $desktop.Y + $desktop.Height -le 140) {
+            throw 'The physical icon point falls outside the mapped probe ROI.'
+        }
+        $initialIcon = Get-IconWitnessSample 0 $null
+        $report.IconSelectionWitness.IconListWindow = $initialIcon.List.ToInt64()
+        if ($initialIcon.Read.Selected) { throw 'Start with the target icon unselected.' }
+        if ($LaunchDelaySeconds -gt 0) {
+            Write-Host "Icon witness launch in $LaunchDelaySeconds seconds. Wait for ICON_WITNESS_READY."
+            Start-Sleep -Seconds $LaunchDelaySeconds
+            $beforeLaunch = Get-IconWitnessSample 0 $initialIcon
+            if ($beforeLaunch.Read.Selected) { throw 'The target became selected before launch.' }
+        }
+    } else {
+        $baseline = Save-Sample 'before-1' 'before' $false
+        Start-Sleep -Milliseconds 250
+        $control = Save-Sample 'before-2' 'before' $false
+        if ($control.Pixels.Changed -ne 0) { throw 'ROI baseline is unstable.' }
+    }
     Assert-SameDesktop $desktop ([YuauyDesktopEvidence]::Observe(0, $rdp, $desktop, $excludedCuaOverlays))
 
     $report.Probe = @{ Pid = $null; LaunchRequestedUtc = [DateTime]::UtcNow.ToString('o'); TimedOut = $false; Exited = $false; ExitCode = $null; ExitObservedUtc = $null }
     $launchMs = $clock.ElapsedMilliseconds
-    $probeDeadline = $launchMs + 8000
+    $probeDeadline = $launchMs + $durationMs + 5000
     $arguments = "--attach-modern --duration-ms $durationMs --require-existing-workerw --client-position $($desktop.ClientX) $($desktop.ClientY)"
     $attachment = Start-Probe $exe $runDirectory 'probe' $arguments
     $probe = $attachment.Process
@@ -293,14 +327,17 @@ try {
         Start-Sleep -Milliseconds 50
     }
     if (-not $visible) { throw 'The probe child never became visible within the startup window.' }
-    Start-Sleep -Milliseconds 200
-
-    $first = Save-Sample 'during-1' 'during' $true
-    $liveWindows += $first.Window
-    Start-Sleep -Milliseconds 250
-    $second = Save-Sample 'during-2' 'during' $true
-    $liveWindows += $second.Window
-    if ($second.Window -ne $first.Window) { throw 'The owned probe HWND changed between live samples.' }
+    if ($WitnessIconSelection) {
+        Watch-IconSelection $initialIcon
+    } else {
+        Start-Sleep -Milliseconds 200
+        $first = Save-Sample 'during-1' 'during' $true
+        $liveWindows += $first.Window
+        Start-Sleep -Milliseconds 250
+        $second = Save-Sample 'during-2' 'during' $true
+        $liveWindows += $second.Window
+        if ($second.Window -ne $first.Window) { throw 'The owned probe HWND changed between live samples.' }
+    }
 } catch {
     $report.Reasons += $_.Exception.Message
 } finally {
@@ -313,7 +350,11 @@ try {
             $report.ProbeCleanupConfirmed = $true
 
             # Verify named child absence even if no live frame could be scored.
-            Assert-SameDesktop $desktop ([YuauyDesktopEvidence]::Observe(0, $rdp, $desktop, $excludedCuaOverlays))
+            $postExit = [YuauyDesktopEvidence]::Observe(0, $rdp, $desktop, $excludedCuaOverlays)
+            Assert-SameDesktop $desktop $postExit
+            if ($WitnessIconSelection -and $null -ne $report.IconSelectionWitness.Window) {
+                $liveWindows += $report.IconSelectionWitness.Window
+            }
             $report.OwnedWindowAbsentAfterExit = $true
             foreach ($window in $liveWindows) {
                 if ([YuauyDesktopEvidence]::IsWindow([IntPtr]::new([long]$window))) {
@@ -321,9 +362,18 @@ try {
                     throw 'A captured probe HWND remains after exit.'
                 }
             }
-            Start-Sleep -Milliseconds 250
-            $after = Save-Sample 'after' 'after' $false
-            Assert-VisualEvidence @($report.Samples | Where-Object { $_.Phase -eq 'during' }) $after
+            if ($WitnessIconSelection) {
+                if ([YuauyDesktopEvidence]::GetConsoleIconList($postExit) -ne $initialIcon.List) {
+                    throw 'The Explorer icon list HWND changed before post-exit readback.'
+                }
+                if ($null -eq $report.IconSelectionWitness.Transition) {
+                    throw 'The live icon selection transition is unverified.'
+                }
+            } else {
+                Start-Sleep -Milliseconds 250
+                $after = Save-Sample 'after' 'after' $false
+                Assert-VisualEvidence @($report.Samples | Where-Object { $_.Phase -eq 'during' }) $after
+            }
             $checksPassed = $report.Reasons.Count -eq 0
         } catch {
             $report.Reasons += $_.Exception.Message
@@ -332,13 +382,25 @@ try {
     if ($null -ne $baseline) { $baseline.Dispose() }
     $report.FinishedUtc = [DateTime]::UtcNow.ToString('o')
     Set-RenderResult $report $checksPassed $ExperimentalIgnoreCuaOverlay.IsPresent
+    if ($WitnessIconSelection) {
+        $report.IconSelectionWitness.Outcome = if ($checksPassed) { 'ICON_SELECTION_WITNESSED' } else { 'BLOCKED' }
+        if ($checksPassed -and -not $ExperimentalIgnoreCuaOverlay) { $report.Result = 'ICON_SELECTION_WITNESSED' }
+    }
     $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $runDirectory 'evidence.json') -Encoding UTF8
 }
 
 Write-Output "Evidence directory $runDirectory"
 $modeLabel = if ($rdp) { ' session_mode=RDP_DIAGNOSTIC' } else { '' }
 if ($ExperimentalIgnoreCuaOverlay) { $modeLabel = " diagnostic_outcome=$($report.DiagnosticOutcome)" }
+if ($WitnessIconSelection) { $modeLabel += " icon_witness=$($report.IconSelectionWitness.Outcome)" }
 Write-Output "$($report.Result) host_acceptance=$($report.HostAcceptance) icons=UNVERIFIED$modeLabel"
+if ($WitnessIconSelection) {
+    [ordered]@{
+        Witness = $report.IconSelectionWitness; Probe = $report.Probe
+        ProbeCleanupConfirmed = $report.ProbeCleanupConfirmed
+        OwnedWindowAbsentAfterExit = $report.OwnedWindowAbsentAfterExit
+    } | ConvertTo-Json -Depth 6 -Compress
+}
 if (-not $checksPassed) {
     foreach ($reason in $report.Reasons) { Write-Output $reason }
     exit 2

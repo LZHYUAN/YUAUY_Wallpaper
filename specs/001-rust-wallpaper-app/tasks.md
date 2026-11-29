@@ -51,7 +51,9 @@
 - [X] T018 Wire the Win32 hidden message-window event loop and safe shutdown skeleton in `rust/src/main.rs` and `rust/src/shell.rs`, with Windows API operations on their intended threads and no system-wide registration side effects.
 - [X] T019 Run foundational WindowsEnv WARP/WorkerW/UI probes and initial `cargo test`/`cargo clippy` verification, recording commands, outcomes and blockers in `specs/001-rust-wallpaper-app/evidence/foundation-gate.md`; stop for redesign if D3D11 desktop hosting cannot be proven.
 
-**Diagnostic execution closure (2026-11-04):** T009/T019 checkmarks mean the bounded desktop-host probe, native WARP/Win32 checks and actual failure/blocker report have been delivered in [evidence/t009-t019-closure-2026-11-04.md](evidence/t009-t019-closure-2026-11-04.md). **This is NOT Phase 2 acceptance:** the D3D11 desktop surface remains invisible behind icons; the Foundation Gate is **BLOCKED** and production attachment T037 may not proceed on the tested design. T006 and T010 remain independently unchecked. No Explorer-owned window was modified.
+**Diagnostic execution closure (2026-11-04).** T009/T019 cover the bounded desktop-host probe, native WARP/Win32 checks, and the recorded invisible underlay on that WindowsEnv topology. [November 4 native closure](evidence/t009-t019-closure-2026-11-04.md).
+
+**Current evidence (2026-11-29).** The experimental CUA run on build 26200.9974 reproduced two exact-marker captures at the nominated background ROI after read-only checks verified a replacement Explorer topology. The Foundation Gate remains **BLOCKED** pending verified icon visibility and interaction, initialization, and supervised live host-loss recovery. T037, T006, and T010 remain unchecked. [Replacement-topology evidence](evidence/windows25h2-rdp-roi-guard-2026-11-28.md#experimental-render-on-the-replacement-explorer-topology).
 
 **Checkpoint (blocking)**: WARP and desktop-host viability are evidenced, the Rust app builds, and deterministic interfaces exist. GPU-specific physical hardware checks remain explicitly pending rather than faked on WindowsEnv.
 

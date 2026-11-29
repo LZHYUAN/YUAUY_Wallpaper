@@ -51,6 +51,23 @@ Assert-Blocked 'NominatedClientPosition' {
 }
 $count += 3
 
+$witnessSets = @($sets | Where-Object { 'WitnessIconSelection' -in $_.Parameters.Name -or 'LaunchDelaySeconds' -in $_.Parameters.Name })
+if ($witnessSets.Count -ne 1 -or $witnessSets[0].Name -ne 'Local') {
+    throw 'The icon selection witness and its launch delay must be console-only.'
+}
+Assert-Blocked 'requires -NominatedClientPosition 32,0' {
+    & $controller -RunLocal -WitnessIconSelection -NominatedClientPosition '128,64' -ProbePath 'fixture.exe'
+}
+Assert-Blocked '-LaunchDelaySeconds requires -WitnessIconSelection' {
+    & $controller -RunLocal -LaunchDelaySeconds 5 -ProbePath 'fixture.exe'
+}
+$parseTokens = $null
+$parseErrors = $null
+[void][System.Management.Automation.Language.Parser]::ParseFile(
+    (Join-Path $PSScriptRoot 'desktop-icon-selection-witness.ps1'), [ref] $parseTokens, [ref] $parseErrors)
+if ($parseErrors.Count -ne 0) { throw 'The icon selection witness failed to parse.' }
+$count += 4
+
 $inventorySet = $sets | Where-Object Name -eq 'Inventory'
 $inventorySwitch = $inventorySet.Parameters | Where-Object Name -eq 'InventoryBlockers'
 if (-not $inventorySwitch.IsMandatory -or
