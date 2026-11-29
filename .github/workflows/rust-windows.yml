@@ -105,11 +105,14 @@ jobs:
       - name: DirectComposition desktop read-only inspection (hosted runner only)
         run: |
           & .\target\x86_64-pc-windows-msvc\release\probe_desktop_dcomp.exe --inspect
-          if ($LASTEXITCODE -eq 2) {
+          $probeExitCode = $LASTEXITCODE
+          if ($probeExitCode -eq 2) {
             "DirectComposition inspection SKIPPED: no supported Explorer topology." >> $env:GITHUB_STEP_SUMMARY
             exit 0
           }
-          if ($LASTEXITCODE -ne 0) { throw 'Read-only DirectComposition probe failed' }
+          if ($probeExitCode -ne 0) {
+            throw ('Read-only DirectComposition probe failed with LASTEXITCODE={0} (0x{0:X8}).' -f $probeExitCode)
+          }
           "DirectComposition inspected only; composition APIs and visible wallpaper remain unverified." >> $env:GITHUB_STEP_SUMMARY
       - name: Windows compatibility manifest and layered-child creation smoke
         continue-on-error: true

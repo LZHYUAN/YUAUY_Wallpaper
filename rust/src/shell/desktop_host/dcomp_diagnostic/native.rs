@@ -17,8 +17,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{
-            COLORREF, ERROR_SUCCESS, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, SetLastError,
-            WPARAM,
+            COLORREF, ERROR_SUCCESS, GetLastError, HMODULE, HWND, POINT, RECT, SetLastError,
         },
         Graphics::{
             Direct3D::{D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL},
@@ -50,17 +49,17 @@ use windows::{
             DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
             SetThreadDpiAwarenessContext,
         },
-        UI::Shell::{DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass},
         UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW,
-            GA_PARENT, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, GetAncestor, GetClientRect,
-            GetLayeredWindowAttributes, GetParent, GetShellWindow, GetWindow, GetWindowLongW,
-            GetWindowRect, GetWindowThreadProcessId, HWND_BOTTOM, HWND_TOP, IsWindowVisible,
-            LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-            SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, TranslateMessage,
-            WM_NCDESTROY, WS_CHILD, WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-            WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+            GA_PARENT, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, GWLP_USERDATA, GetAncestor,
+            GetClientRect, GetLayeredWindowAttributes, GetParent, GetShellWindow, GetWindow,
+            GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+            HWND_BOTTOM, HWND_TOP, IsWindowVisible, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA,
+            MSG, PM_REMOVE, PeekMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+            SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
+            SetWindowLongPtrW, SetWindowPos, TranslateMessage, WS_CHILD, WS_CLIPSIBLINGS,
+            WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::{Interface, PCWSTR, w},
@@ -116,15 +115,28 @@ impl OwnedChild {
                 "owned_window_instance_absent visual_wallpaper=UNVERIFIED".to_owned(),
             ));
         }
-        // The caller just created this STATIC window on this thread. The ID
-        // stays unique while the guard is alive and is never dereferenced.
-        if !unsafe { SetWindowSubclass(hwnd, Some(owned_child_proc), child.id(), 0) }.as_bool() {
-            // Initial installation is synchronous, before the first dispatch
-            // or publication of the new HWND to a caller.
-            if child.on_current_thread() {
+        // GWLP_USERDATA starts at zero and is reserved for the window's creator.
+        // Both calls are synchronous and installation precedes message dispatch.
+        let installed = unsafe {
+            SetLastError(ERROR_SUCCESS);
+            let empty =
+                GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 0 && GetLastError() == ERROR_SUCCESS;
+            if empty {
+                SetLastError(ERROR_SUCCESS);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, child.cookie()) == 0
+                    && GetLastError() == ERROR_SUCCESS
+                    && child.is_current()
+            } else {
+                false
+            }
+        };
+        if !installed {
+            // The creation path still owns this HWND before the first dispatch.
+            let can_destroy = child.on_current_thread();
+            child.hwnd = HWND::default();
+            if can_destroy {
                 unsafe { DestroyWindow(hwnd) }.map_err(|e| failure("DestroyWindow", e))?;
             }
-            child.hwnd = HWND::default();
             return Err(Outcome::Fail(
                 "owned_window_identity_install_failed visual_wallpaper=UNVERIFIED".to_owned(),
             ));
@@ -132,8 +144,9 @@ impl OwnedChild {
         Ok(child)
     }
 
-    fn id(&self) -> usize {
-        std::ptr::from_ref(self.token.as_ref()).addr()
+    fn cookie(&self) -> isize {
+        // The allocation gives every live guard a distinct, nonzero value.
+        std::ptr::from_ref(self.token.as_ref()).addr() as isize
     }
 
     fn on_current_thread(&self) -> bool {
@@ -142,8 +155,7 @@ impl OwnedChild {
 
     fn is_current(&self) -> bool {
         self.on_current_thread()
-            && unsafe { GetWindowSubclass(self.hwnd, Some(owned_child_proc), self.id(), None) }
-                .as_bool()
+            && unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) } == self.cookie()
     }
 
     fn live_hwnd(&self) -> Result<HWND, Outcome> {
@@ -182,21 +194,6 @@ impl OwnedChild {
     }
 }
 
-unsafe extern "system" fn owned_child_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-    id: usize,
-    _data: usize,
-) -> LRESULT {
-    unsafe {
-        if message == WM_NCDESTROY {
-            let _ = RemoveWindowSubclass(hwnd, Some(owned_child_proc), id);
-        }
-        DefSubclassProc(hwnd, message, wparam, lparam)
-    }
-}
 impl Drop for OwnedChild {
     fn drop(&mut self) {
         if let Err(Outcome::Fail(message)) = self.destroy() {
@@ -1132,6 +1129,7 @@ mod tests {
         let mut stale = hidden_window(None);
         unsafe { DestroyWindow(stale.live_hwnd().unwrap()) }.unwrap();
         let replacement = hidden_window(None);
+        assert_ne!(stale.cookie(), replacement.cookie());
         // Model handle recycling without depending on the allocator's HWND reuse order.
         stale.hwnd = replacement.live_hwnd().unwrap();
         assert!(matches!(stale.live_hwnd(), Err(Outcome::Skip(_))));
@@ -1140,5 +1138,19 @@ mod tests {
         drop(stale);
 
         assert!(replacement.is_current());
+    }
+
+    #[test]
+    fn same_thread_window_without_its_cookie_is_left_alone() {
+        let mut window = hidden_window(None);
+        let hwnd = window.live_hwnd().unwrap();
+        assert_ne!(window.cookie(), 0);
+        let previous = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
+        assert_eq!(previous, window.cookie());
+
+        assert!(matches!(window.live_hwnd(), Err(Outcome::Skip(_))));
+        window.destroy().unwrap();
+        assert!(window.hwnd.is_invalid());
+        unsafe { DestroyWindow(hwnd) }.unwrap();
     }
 }
