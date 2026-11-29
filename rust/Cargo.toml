@@ -13,6 +13,18 @@ path = "src/lib.rs"
 name = "yuauy-wallpaper"
 path = "src/main.rs"
 
+[[bin]]
+name = "probe_wallpaper"
+path = "src/bin/probe_wallpaper.rs"
+required-features = ["wallpaper-diagnostic"]
+
+[features]
+wallpaper-diagnostic = [
+    "windows/Win32_Storage_FileSystem",
+    "windows/Win32_System_WindowsProgramming",
+    "windows/Win32_UI_Shell",
+]
+
 [dependencies]
 serde = { version = "=1.0.229", features = ["derive"] }
 yaml_serde = "=0.10.7"
