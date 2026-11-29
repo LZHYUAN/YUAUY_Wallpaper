@@ -1,6 +1,6 @@
 //! Platform-free display topology records and the preserved C# area-weighted
 //! monitor-selection arithmetic. Does not enumerate Windows or draw images.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MonitorId(String);
@@ -75,6 +75,7 @@ pub enum MonitorError {
     DuplicateIdentifier,
     InvalidDraw,
     SelectionUnavailable,
+    UnknownMonitor,
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +83,13 @@ pub struct MonitorTopology {
     records: Vec<MonitorRecord>,
 }
 impl MonitorTopology {
+    /// An explicit snapshot with every output disconnected.
+    pub fn empty() -> Self {
+        Self {
+            records: Vec::new(),
+        }
+    }
+
     pub fn new(records: Vec<MonitorRecord>) -> Result<Self, MonitorError> {
         if records.is_empty() {
             return Err(MonitorError::EmptyTopology);
@@ -107,6 +115,9 @@ impl MonitorTopology {
     /// Returns the virtual desktop extent (left,top,right,bottom). Use wide
     /// intermediate integers so displays left/above primary remain representable.
     pub fn virtual_bounds(&self) -> (i64, i64, i64, i64) {
+        if self.records.is_empty() {
+            return (0, 0, 0, 0);
+        }
         let mut left = i64::MAX;
         let mut top = i64::MAX;
         let mut right = i64::MIN;
@@ -124,6 +135,9 @@ impl MonitorTopology {
     /// total, subtract each monitor's weight from NextDouble, break on <=0.
     /// The draw is supplied by the caller to keep randomness/testability separate.
     pub fn choose_index(&self, draw: f64) -> Result<usize, MonitorError> {
+        if self.records.is_empty() {
+            return Err(MonitorError::EmptyTopology);
+        }
         if !draw.is_finite() || !(0.0..1.0).contains(&draw) {
             return Err(MonitorError::InvalidDraw);
         }
@@ -142,5 +156,105 @@ impl MonitorTopology {
         // The historical C# code would index past AllScreens here if the sum
         // rounded below draw. Report explicitly rather than crash or skew weight.
         Err(MonitorError::SelectionUnavailable)
+    }
+}
+
+/// Native surface work implied by a validated topology change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SurfaceChange {
+    Remove(MonitorRecord),
+    Recreate {
+        previous: MonitorRecord,
+        current: MonitorRecord,
+    },
+    Add(MonitorRecord),
+}
+
+/// One retained logical scene per stable monitor identity. The scene can hold
+/// image IDs and placements without holding native surfaces or decoded pixels.
+#[derive(Debug, Clone)]
+pub struct MonitorScenes<T> {
+    topology: MonitorTopology,
+    scenes: HashMap<MonitorId, T>,
+}
+
+impl<T> MonitorScenes<T> {
+    pub fn new(topology: MonitorTopology) -> Self {
+        Self {
+            topology,
+            scenes: HashMap::new(),
+        }
+    }
+
+    pub fn topology(&self) -> &MonitorTopology {
+        &self.topology
+    }
+
+    pub fn get(&self, id: &MonitorId) -> Option<&T> {
+        self.scenes.get(id)
+    }
+
+    /// Commit a successfully composed scene for the selected output.
+    pub fn replace(&mut self, id: &MonitorId, scene: T) -> Result<Option<T>, MonitorError> {
+        if !self
+            .topology
+            .records()
+            .iter()
+            .any(|record| record.id == *id)
+        {
+            return Err(MonitorError::UnknownMonitor);
+        }
+        Ok(self.scenes.insert(id.clone(), scene))
+    }
+
+    pub fn surface_mut(&mut self, id: &MonitorId) -> Option<&mut SurfaceLifetime> {
+        self.topology
+            .records_mut()
+            .iter_mut()
+            .find(|record| record.id == *id)
+            .map(|record| &mut record.surface)
+    }
+
+    /// Match displays by ID across renumbering and resizes. Return removals
+    /// first so the caller can release obsolete surfaces before creating new ones.
+    pub fn reconcile(&mut self, mut next: MonitorTopology) -> Vec<SurfaceChange> {
+        let mut changes = Vec::new();
+        for previous in self.topology.records() {
+            if !next
+                .records()
+                .iter()
+                .any(|current| current.id == previous.id)
+            {
+                self.scenes.remove(&previous.id);
+                changes.push(SurfaceChange::Remove(previous.clone()));
+            }
+        }
+
+        for current in next.records_mut() {
+            let previous = self
+                .topology
+                .records()
+                .iter()
+                .find(|old| old.id == current.id);
+            match previous {
+                Some(previous) if previous.bounds == current.bounds => {
+                    current.surface = previous.surface;
+                }
+                Some(previous) => {
+                    current.surface = SurfaceLifetime::Unbound;
+                    changes.push(SurfaceChange::Recreate {
+                        previous: previous.clone(),
+                        current: current.clone(),
+                    });
+                }
+                None => {
+                    current.surface = SurfaceLifetime::Unbound;
+                    changes.push(SurfaceChange::Add(current.clone()));
+                }
+            }
+        }
+
+        self.topology = next;
+        changes
     }
 }

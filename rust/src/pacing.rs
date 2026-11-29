@@ -5,6 +5,8 @@
 //! (e.g. 144 Hz output with max_fps=120). It does NOT perform GPU Present.
 use std::time::Duration;
 
+pub const DEFAULT_MAX_FPS: u32 = 120;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PacingError {
     InvalidRefreshRate,
@@ -40,6 +42,14 @@ impl FramePacer {
             last_submit_at: None,
         })
     }
+    /// Update the cap or refresh rate while keeping the last real submission.
+    pub fn reconfigure(&mut self, refresh_hz: f64, max_fps: u32) -> Result<(), PacingError> {
+        let mut replacement = Self::new(refresh_hz, max_fps)?;
+        replacement.last_submit_at = self.last_submit_at;
+        *self = replacement;
+        Ok(())
+    }
+
     pub fn target_fps(&self) -> f64 {
         self.target_fps
     }

@@ -4,6 +4,7 @@
 //! The app can use the image queue and recovery model independently of native
 //! shell and rendering integration.
 
+pub mod animation;
 pub mod app_state;
 pub mod desktop_host_gate;
 pub mod diagnostics;
