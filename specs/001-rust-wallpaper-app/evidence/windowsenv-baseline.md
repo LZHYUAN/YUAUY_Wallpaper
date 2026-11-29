@@ -1,6 +1,23 @@
 # WindowsEnv baseline — T006 (partial, not acceptance)
 
-**Observation date**: 2026-11-03. **Target**: the explicitly authorized WindowsEnv session reached through Hermes Link CUA. Status is **PARTIAL**; T006 is left unchecked until installed toolchains and device capabilities are independently established.
+**Current status (2026-11-29).** T006 remains **PARTIAL** and unchecked. Native WindowsEnv inventory established OS, virtual display and probe availability. Installed toolchain usability and physical GPU capability remain unverified.
+
+## Native availability inventory — 2026-11-29
+
+The WindowsEnv readback at `C:\Users\Public\Documents\YUAUY-foundation-native-1129.txt` came from the hash-verified CI artifact `46157925464` built at `0345bc8`. The inventory exited `0` on Windows build `26200.9974` x64.
+
+| Check | Native readback |
+| --- | --- |
+| Rust and MSVC | `rustc`, `cargo`, `cl`, and `link` were absent from `PATH`. `vswhere` detected Visual Studio C++ (`true`). Installed toolchain usability remains unverified. |
+| Windows SDK | SDK registry key present (`true`). Usable SDK headers, libraries, and build integration remain unverified. |
+| Virtual video | `Win32_VideoController` listed only Microsoft Hyper-V Video (`Microsoft Hyper-V 視訊`) at `1024×768`. WMI reported refresh `1`, and the separate Win32 pacing enumeration reported `64 Hz`. These are separate guest readbacks. Physical host hardware verification remains **SKIPPED**. |
+| Native read-only probes | Hidden WARP feature level `0xb000`, Present `S_OK`, elapsed `13 ms`. Read-only WorkerW inspection returned `true` and the system-wide CPU probe passed. |
+
+The separate hidden-WARP pacing run recorded successful API submissions at all three caps. [WindowsEnv pacing readback](vsync-probe.md#windowsenv-native-measurements-2026-11-29).
+
+## Initial WindowsEnv inventory — 2026-11-03
+
+The initial observations came from the authorized WindowsEnv session reached through Hermes Link CUA.
 
 | Check | Status | Evidence and limitation |
 | --- | --- | --- |

@@ -19,7 +19,30 @@ Commands ran from `rust/` with `/home/hermes/.cargo/bin` on `PATH`.
 - The GREEN command, `cargo test --locked --offline --target x86_64-unknown-linux-gnu --bin probe_desktop_dcomp`, passed all 6 tests.
 - `cargo fmt --all` and `cargo fmt --all -- --check` passed.
 - `cargo test --locked --offline --target x86_64-unknown-linux-gnu` passed 72 tests with 0 failures and 0 ignored.
-- `cargo clippy --locked --offline --all-targets --target x86_64-pc-windows-msvc -- -D warnings` passed on Linux. Native Windows execution and visual verification are pending.
+- `cargo clippy --locked --offline --all-targets --target x86_64-pc-windows-msvc -- -D warnings` passed on Linux. Native Windows execution and visual verification were pending at this point.
+
+## Live icon selection witness — 2026-11-29
+
+The active WindowsEnv console was on build `26200.9974` with Explorer PID `5764`. The existing blocker inventory with the experimental CUA flag exited `3` with `ROI_FIT` at `(137,0)`, `220×190`, and an empty excluded-CUA list. It reported three blockers above Progman:
+
+| Window | HWND | Bounds | Global alpha |
+| --- | --- | --- | --- |
+| Explorer `tooltips_class32` | `0x1010A` | `(39,158)–(100,178)` | `255` |
+| `SysShadow` | `0x8047C` | `(39,158)–(105,183)` | Unknown |
+| Tray | `0x100D4` | `y=720..768` | — |
+
+Ordinary Show Desktop and a single click on blank desktop at `(500,300)` deselected all items and cleared the tooltip. At `2026-11-29T00:58:10Z`, the hash-verified `8ab0e24` controller ran with `-RunLocal -WitnessIconSelection -NominatedClientPosition '32,0' -LaunchDelaySeconds 6 -ExperimentalIgnoreCuaOverlay`. An ordinary CUA desktop single-click at `(39,140)` was followed by independent UIA readback confirming selection.
+
+MSAA sampled list HWND `65800`, child `2`, bounds `(0,103)–(78,188)`, with the same live owned HWND `656508` across both reads. The local stopwatch frequency was `10000000` ticks per second.
+
+| Read | Start and end ticks | UTC readback |
+| --- | --- | --- |
+| Last unselected | `133581267` / `133585248` | `00:58:24.3364134Z`–`00:58:24.3374139Z` |
+| First selected | `134206779` / `134210653` | `00:58:24.3993477Z` |
+
+Probe PID `7116` launched at `00:58:17.1718656Z`. Exit `0` was observed at `00:58:27.2267699Z`, with cleanup confirmed and owned HWND absent. The controller exited `3` with `EXPERIMENTAL_CUA_OVERLAY_UNVERIFIED`, `diagnostic_outcome=CHECKS_PASSED`, `icon_witness=ICON_SELECTION_WITNESSED`, `host_acceptance=BLOCKED`, and `icons=UNVERIFIED`. The run is retained under Windows `%TEMP%\YUAUY-acceptance-8ab0e24\icon-experimental\dcomp-20261129T005810Z-28f34fd7de88403bb92533e091aa5256`.
+
+The samples establish a live selection transition during the guarded attachment. The separate strict retry at `00:59:30Z` omitted the CUA flag and exited `2` because the nominated ROI was blocked before probe launch. Strict acceptance, icon pixel comparison, and right-click acceptance remain open.
 
 ## Desktop-host lifecycle acceptance
 
@@ -29,6 +52,6 @@ Commands ran from `rust/` with `/home/hermes/.cargo/bin` on `PATH`.
 2. Record the PID and owned HWND of a second bounded attachment. While it is live, only the owner may initiate an Explorer restart. Record the old host becoming unavailable, invalid, or replaced. Check that the old run stops presenting and that the exact old probe-owned HWND is absent, with no surviving probe process. A host-loss abort can be the expected result. Verify absence independently if Explorer has already removed the HWND or the probe cleanup log is inconclusive.
 3. After confirming old-window cleanup, obtain a fresh read-only topology observation. Remain blocked if WorkerW is absent or the topology is ambiguous. If eligible, begin a new bounded run and repeat the live marker and icon checks. Verify destruction of the new owned HWND, return to the new pre-run pixel baseline, and a matching topology readback after cleanup. Discard the candidate evidence on any observed loss or identity change, including when the same numeric handles later reappear.
 
-The probe stops on a sampled topology change and exits through owned-window cleanup. The PowerShell/C# controller checks topology around captures and verifies normal-exit ROI cleanup. Its separate opt-in MSAA witness is designed to bracket a selected-state transition on the local clock while the guarded HWND is live. The MSAA path still needs a supervised Windows trial. The Rust recovery policy checks the order and identity of supplied observations and applies the existing compositor gate to the fresh run. WindowsEnv lifecycle and T037 remain open. [Icon selection witness procedure](../../../rust/scripts/desktop-dcomp-evidence.md#opt-in-icon-selection-witness), [FR-012](../spec.md#functional-requirements), [Tasks including T037](../tasks.md).
+The probe stops on a sampled topology change and exits through owned-window cleanup. The PowerShell/C# controller checks topology around captures and verifies normal-exit ROI cleanup. Its separate opt-in MSAA witness bracketed a live selection transition in the experimental WindowsEnv run above. The Rust recovery policy checks the order and identity of supplied observations and applies the existing compositor gate to the fresh run. WindowsEnv lifecycle and T037 remain open. [Icon selection witness procedure](../../../rust/scripts/desktop-dcomp-evidence.md#opt-in-icon-selection-witness), [FR-012](../spec.md#functional-requirements), [Tasks including T037](../tasks.md).
 
 The reusable Rust manager at `shell::desktop_host` handles explicit start, tick, shell restart, display change, and quit commands through an injected adapter. It releases the owned surface on observed host loss or change and requires a fresh eligible discovery before replacement. Fake adapters cover failure, cleanup, and recovery. The native shell still has no production attachment wiring. An existing-only adapter cannot initialize a missing WorkerW. Supervised recovery from host loss during a live owned attachment remains unverified, and the Foundation Gate and T037 remain blocked.

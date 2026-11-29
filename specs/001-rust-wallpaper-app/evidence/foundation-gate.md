@@ -1,6 +1,10 @@
 # Phase 2 Foundation Gate — Rust + Windows 11 D3D11/WorkerW
 
-**Current status (2026-11-29).** The Phase 2 Foundation Gate remains **BLOCKED**. Two console experiments produced exact marker pixels in the nominated background ROI on build 26200.9974, including a repeat on a replacement Explorer topology. Icon visibility and interaction, initialization, and supervised live host-loss recovery remain open. [Replacement-topology evidence](windows25h2-rdp-roi-guard-2026-11-28.md#experimental-render-on-the-replacement-explorer-topology).
+**Current status (2026-11-29).** The Phase 2 Foundation Gate remains **BLOCKED**. Two console experiments produced exact marker pixels in the nominated background ROI on build `26200.9974`, including a repeat on a replacement Explorer topology. A subsequent experimental run independently confirmed an icon selection transition while the owned HWND was live and confirmed cleanup. The strict retry stopped at ROI preflight. Icon pixel comparison, right-click acceptance, missing-host initialization, and supervised live host-loss recovery remain unverified. Only the owner may initiate an Explorer restart during the live probe. T037 remains unchecked. [Replacement-topology evidence](windows25h2-rdp-roi-guard-2026-11-28.md#experimental-render-on-the-replacement-explorer-topology), [Live selection and strict retry](windows25h2-existing-workerw-dcomp-2026-11-28.md#live-icon-selection-witness--2026-11-29).
+
+T006 remains **PARTIAL** after the native x64 availability inventory and successful hidden WARP, read-only WorkerW, and CPU probes. Installed toolchain usability remains unverified. T010 remains **diagnostic only** after 12 successful hidden WARP `Present(1)` calls per cap on the 64 Hz virtual output. Visible VSync remains unverified and the requested physical refresh/cap cases were unavailable. Both tasks remain unchecked. [WindowsEnv baseline](windowsenv-baseline.md), [Native pacing readback](vsync-probe.md#windowsenv-native-measurements-2026-11-29).
+
+## Historical foundation measurements
 
 **Historical status (2026-11-04).** T009/T019 completed diagnostic execution and documented the invisible underlay on the tested topology. The redesign recorded a read-only DefView alpha inspection and a test-first Rust host-visibility gate. The undocumented `0x052C` option remained untested. The measurements below record the original foundation work. [T009/T019 native closure](t009-t019-closure-2026-11-04.md), [25H2 DefView/shell architecture decision](windows25h2-host-redesign-decision.md).
 
@@ -19,7 +23,7 @@ The following measurements distinguish *hosted Windows CI*, *Hermes Linux cross-
 | Actual WindowsEnv x64 Rust/MSVC/SDK inventory | `evidence/windowsenv-baseline.md`; CUA driver health and Windows build 26200.9711 verified | **PARTIAL**; no non-disruptive terminal channel to query toolchain |
 | Physical GPU, multiple monitors, high refresh | User-approved separate real-PC acceptance | **SKIPPED** |
 
-## Actionable blocker and decision
+## Original blockers and decision
 
 - The Hermes Windows CUA driver reports an active x64 Windows 11 25H2 session, UI Automation and D3D11 screenshot support. This proves transport health only.
 - `ssh WindowsEnv` does not resolve as a configured hostname; this alone does not imply the Windows machine is offline. A CUA minimized-background PowerShell probe was refused by Windows foreground focus protection; the driver reported that **no process was started**. Do not retry with a potentially focus-stealing launch, change user workspace, or silently substitute another Windows computer.
