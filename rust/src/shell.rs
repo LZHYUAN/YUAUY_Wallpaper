@@ -7,6 +7,8 @@
 
 use crate::app_state::AppCommand;
 
+pub mod desktop_host;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellSignal {
     SlideshowDeadline,

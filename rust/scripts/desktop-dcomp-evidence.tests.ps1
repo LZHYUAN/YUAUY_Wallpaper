@@ -68,6 +68,47 @@ $parseErrors = $null
 if ($parseErrors.Count -ne 0) { throw 'The icon selection witness failed to parse.' }
 $count += 4
 
+# Exercise MSAA result validation without loading oleacc.dll or observing a desktop.
+$bounds = [YuauyDesktopEvidence+Rect]::new(32, 120, 60, 150)
+foreach ($hit in @($null, 0, -1, 3, '1')) {
+    Assert-Blocked 'one ListView child' { [YuauyDesktopEvidence]::ReadIconChildId($hit, 2) }
+    $count++
+}
+if ([YuauyDesktopEvidence]::ReadIconChildId(2, 2) -ne 2) { throw 'A valid MSAA child ID was lost.' }
+$count++
+foreach ($state in @($null, '2097154', -1, 0, 2, 0x200001, 0x208002, 0x210002)) {
+    Assert-Blocked 'visible selectable icon' { [YuauyDesktopEvidence]::DecodeIconSelection($state) }
+    $count++
+}
+if ([YuauyDesktopEvidence]::DecodeIconSelection(0x200004) -or
+    -not [YuauyDesktopEvidence]::DecodeIconSelection(0x200002)) {
+    throw 'MSAA must distinguish focused from selected.'
+}
+$count++
+Assert-Blocked 'list item role' {
+    [YuauyDesktopEvidence+IconTarget]::new(1, 2, 0x21, 'fixture', $bounds, 39, 140)
+}
+Assert-Blocked 'nonempty name' {
+    [YuauyDesktopEvidence+IconTarget]::new(1, 2, 0x22, ' ', $bounds, 39, 140)
+}
+Assert-Blocked 'physical rectangle' {
+    [YuauyDesktopEvidence+IconTarget]::new(1, 2, 0x22, 'fixture', $bounds, 60, 140)
+}
+$count += 3
+$target = [YuauyDesktopEvidence+IconTarget]::new(1, 2, 0x22, 'fixture', $bounds, 39, 140)
+$target.AssertSame([YuauyDesktopEvidence+IconTarget]::new(1, 2, 0x22, 'fixture', $bounds, 39, 140))
+$count++
+$shifted = [YuauyDesktopEvidence+Rect]::new(32, 120, 61, 150)
+foreach ($change in @(
+    [YuauyDesktopEvidence+IconTarget]::new(2, 2, 0x22, 'fixture', $bounds, 39, 140)
+    [YuauyDesktopEvidence+IconTarget]::new(1, 3, 0x22, 'fixture', $bounds, 39, 140)
+    [YuauyDesktopEvidence+IconTarget]::new(1, 2, 0x22, 'Fixture', $bounds, 39, 140)
+    [YuauyDesktopEvidence+IconTarget]::new(1, 2, 0x22, 'fixture', $shifted, 39, 140)
+)) {
+    Assert-Blocked 'icon identity or physical rectangle changed' { $target.AssertSame($change) }
+    $count++
+}
+
 $inventorySet = $sets | Where-Object Name -eq 'Inventory'
 $inventorySwitch = $inventorySet.Parameters | Where-Object Name -eq 'InventoryBlockers'
 if (-not $inventorySwitch.IsMandatory -or

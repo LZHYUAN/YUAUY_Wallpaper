@@ -86,9 +86,9 @@ if ($WitnessIconSelection -and $NominatedClientPosition -cne '32,0') {
 if ($PSBoundParameters.ContainsKey('LaunchDelaySeconds') -and -not $WitnessIconSelection) {
     throw '-LaunchDelaySeconds requires -WitnessIconSelection.'
 }
-Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Drawing, Accessibility
 if (-not ('YuauyDesktopEvidence' -as [type])) {
-    Add-Type -Path (Join-Path $PSScriptRoot 'desktop-dcomp-evidence.cs') -ReferencedAssemblies System.Drawing, System
+    Add-Type -Path (Join-Path $PSScriptRoot 'desktop-dcomp-evidence.cs') -ReferencedAssemblies System.Drawing, System, Accessibility
 }
 
 $excludedCuaOverlays = $null
@@ -248,8 +248,9 @@ if ($rdp) { $report.SessionMode = 'RDP_DIAGNOSTIC' }
 if ($ExperimentalIgnoreCuaOverlay) { $report.ExcludedCuaOverlays = $excludedCuaOverlays }
 if ($WitnessIconSelection) {
     $report.IconSelectionWitness = [ordered]@{
-        PointX = 39; PointY = 140; StopwatchFrequency = [Diagnostics.Stopwatch]::Frequency
-        LaunchDelaySeconds = $LaunchDelaySeconds; IconListWindow = $null; Window = $null; Transition = $null
+        Provider = 'MSAA'; PointX = 39; PointY = 140; StopwatchFrequency = [Diagnostics.Stopwatch]::Frequency
+        LaunchDelaySeconds = $LaunchDelaySeconds; IconListWindow = $null; ChildId = $null
+        Bounds = $null; Window = $null; Transition = $null
     }
 }
 $checksPassed = $false
@@ -260,7 +261,6 @@ $baseline = $null
 $liveWindows = @()
 try {
     if ($WitnessIconSelection) {
-        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
         . (Join-Path $PSScriptRoot 'desktop-icon-selection-witness.ps1')
     }
     $version = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
@@ -298,6 +298,8 @@ try {
         }
         $initialIcon = Get-IconWitnessSample 0 $null
         $report.IconSelectionWitness.IconListWindow = $initialIcon.List.ToInt64()
+        $report.IconSelectionWitness.ChildId = $initialIcon.Target.ChildId
+        $report.IconSelectionWitness.Bounds = $initialIcon.Target.Bounds
         if ($initialIcon.Read.Selected) { throw 'Start with the target icon unselected.' }
         if ($LaunchDelaySeconds -gt 0) {
             Write-Host "Icon witness launch in $LaunchDelaySeconds seconds. Wait for ICON_WITNESS_READY."

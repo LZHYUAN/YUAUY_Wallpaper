@@ -7,6 +7,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
+using Accessibility;
 
 public sealed class YuauyEvidenceProcess : IDisposable
 {
@@ -537,9 +538,134 @@ public static class YuauyDesktopEvidence
         return list;
     }
 
-    public static uint GetObservedExplorerPid(Observation observed)
+    const uint ObjIdClient = unchecked((uint)-4);
+    const int ChildIdSelf = 0;
+    const int RoleSystemList = 0x21;
+    const int RoleSystemListItem = 0x22;
+    const int StateSystemSelected = 0x2;
+    const int StateSystemSelectable = 0x200000;
+    const int UnusableIconStates = 0x1 | 0x8000 | 0x10000; // UNAVAILABLE, INVISIBLE, OFFSCREEN
+
+    [DllImport("oleacc.dll", ExactSpelling = true)]
+    static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint objectId, ref Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out IAccessible accessible);
+
+    [DllImport("oleacc.dll", ExactSpelling = true)]
+    static extern int WindowFromAccessibleObject([MarshalAs(UnmanagedType.Interface)] IAccessible accessible,
+        out IntPtr hwnd);
+
+    public sealed class IconTarget
     {
-        return observed.ExplorerPid;
+        public int ChildId { get; private set; }
+        public Rect Bounds { get; private set; }
+        readonly int childCount;
+        readonly string name;
+
+        public IconTarget(int childId, int childCount, object role, string name, Rect bounds, int x, int y)
+        {
+            Require(Object.Equals(role, RoleSystemListItem), "MSAA did not expose a list item role.");
+            Require(!String.IsNullOrWhiteSpace(name), "MSAA did not expose a nonempty name for the icon.");
+            Require(ContainsPoint(bounds, x, y), "The MSAA icon physical rectangle does not contain the target.");
+            ChildId = childId;
+            Bounds = bounds;
+            this.childCount = childCount;
+            this.name = name;
+        }
+
+        public void AssertSame(IconTarget current)
+        {
+            Require(ChildId == current.ChildId && childCount == current.childCount &&
+                String.Equals(name, current.name, StringComparison.Ordinal) && Bounds.Equals(current.Bounds),
+                "The nominated MSAA icon identity or physical rectangle changed.");
+        }
+    }
+
+    public sealed class IconSelectionRead
+    {
+        public IconTarget Target;
+        public bool Selected;
+        public long StartTicks, EndTicks;
+        public string StartUtc, EndUtc;
+    }
+
+    static bool ContainsPoint(Rect bounds, int x, int y)
+    {
+        return bounds.Left <= x && x < bounds.Right && bounds.Top <= y && y < bounds.Bottom;
+    }
+
+    public static int ReadIconChildId(object hit, int childCount)
+    {
+        // A ListView item must resolve to one positive integer child ID.
+        // Reject CHILDID_SELF, empty or object-valued results and invalid indices.
+        Require(hit is int && (int)hit > 0 && (int)hit <= childCount,
+            "MSAA hit testing did not identify one ListView child at the physical point.");
+        return (int)hit;
+    }
+
+    public static bool DecodeIconSelection(object value)
+    {
+        Require(value is int && (int)value >= 0 && ((int)value & StateSystemSelectable) != 0 &&
+            ((int)value & UnusableIconStates) == 0, "MSAA did not report a visible selectable icon.");
+        return ((int)value & StateSystemSelected) != 0;
+    }
+
+    static IconTarget ReadIconTarget(IAccessible list, int x, int y)
+    {
+        int childCount = list.accChildCount;
+        int id = ReadIconChildId(list.accHitTest(x, y), childCount);
+        object role = list.get_accRole(id);
+        string name = list.get_accName(id);
+        int left, top, width, height;
+        list.accLocation(out left, out top, out width, out height, id);
+        var bounds = new Rect(left, top, checked(left + width), checked(top + height));
+        return new IconTarget(id, childCount, role, name, bounds, x, y);
+    }
+
+    public static IconSelectionRead ReadIconSelection(Observation observed, IntPtr expectedList,
+        IconTarget expectedTarget, int x, int y, Stopwatch clock)
+    {
+        IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4)); // PER_MONITOR_AWARE_V2
+        Require(previous != IntPtr.Zero, "Physical DPI context unavailable for MSAA.");
+        IAccessible list = null;
+        try
+        {
+            Require(GetConsoleIconList(observed) == expectedList, "The Explorer icon list HWND changed.");
+            Rect client;
+            Require(ContainsPoint(ScreenClient(expectedList, out client), x, y),
+                "The physical point is outside the Explorer icon list client area.");
+            Guid iid = typeof(IAccessible).GUID;
+            int hr = AccessibleObjectFromWindow(expectedList, ObjIdClient, ref iid, out list);
+            Require(hr == 0 && list != null,
+                String.Format("MSAA Explorer list client query failed (HRESULT 0x{0:X8}).", hr));
+            IntPtr ownerWindow;
+            Require(WindowFromAccessibleObject(list, out ownerWindow) == 0 && ownerWindow == expectedList &&
+                Object.Equals(list.get_accRole(ChildIdSelf), RoleSystemList),
+                "MSAA client identity or Explorer list role mismatch.");
+            IconTarget target = ReadIconTarget(list, x, y);
+            if (expectedTarget != null) expectedTarget.AssertSame(target);
+
+            string startUtc = DateTime.UtcNow.ToString("o");
+            long startTicks = clock.ElapsedTicks;
+            object state = list.get_accState(target.ChildId);
+            long endTicks = clock.ElapsedTicks;
+            string endUtc = DateTime.UtcNow.ToString("o");
+
+            target.AssertSame(ReadIconTarget(list, x, y));
+            Require(GetConsoleIconList(observed) == expectedList, "The Explorer icon list HWND changed.");
+            return new IconSelectionRead
+            {
+                Target = target, Selected = DecodeIconSelection(state),
+                StartTicks = startTicks, EndTicks = endTicks, StartUtc = startUtc, EndUtc = endUtc
+            };
+        }
+        finally
+        {
+            try { if (list != null) Marshal.ReleaseComObject(list); }
+            finally
+            {
+                Require(SetThreadDpiAwarenessContext(previous) != IntPtr.Zero, "DPI context restore failed.");
+            }
+        }
     }
 
     public static Observation SelectDesktop(bool rdp)

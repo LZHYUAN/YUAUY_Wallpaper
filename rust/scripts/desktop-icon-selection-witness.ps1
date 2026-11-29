@@ -3,7 +3,7 @@ function Get-IconWitnessSample([int] $ProbePid, $Expected) {
     $before = [YuauyDesktopEvidence]::Observe($ProbePid, $false, $desktop, $excludedCuaOverlays)
     Assert-SameDesktop $desktop $before
     if ($ProbePid -ne 0) {
-        if ($probe.HasExited) { throw 'The probe exited before the UIA read.' }
+        if ($probe.HasExited) { throw 'The probe exited before the MSAA read.' }
         if ($null -eq $report.IconSelectionWitness.Window) {
             $report.IconSelectionWitness.Window = $before.ProbeWindow
         }
@@ -15,68 +15,24 @@ function Get-IconWitnessSample([int] $ProbePid, $Expected) {
     if ($null -ne $Expected -and $list -ne $Expected.List) {
         throw 'The Explorer icon list HWND changed.'
     }
-    $explorerPid = [YuauyDesktopEvidence]::GetObservedExplorerPid($before)
-    try {
-        $root = [System.Windows.Automation.AutomationElement]::FromHandle($list)
-        $info = $root.Current
-        if ($info.ProcessId -ne $explorerPid -or $info.NativeWindowHandle -ne $list.ToInt32()) {
-            throw 'UIA root identity mismatch.'
-        }
-        $kind = [System.Windows.Automation.PropertyCondition]::new(
-            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-            [System.Windows.Automation.ControlType]::ListItem)
-        $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $kind)
-        $matchesAtPoint = @(
-            foreach ($item in $items) {
-                $itemInfo = $item.Current
-                $bounds = $itemInfo.BoundingRectangle
-                if (-not $itemInfo.IsOffscreen -and
-                    $bounds.Left -le 39 -and 39 -lt $bounds.Right -and
-                    $bounds.Top -le 140 -and 140 -lt $bounds.Bottom) {
-                    [pscustomobject]@{ Item = $item; Owner = $itemInfo.ProcessId; Bounds = $bounds }
-                }
-            }
-        )
-    } catch {
-        throw 'UIA could not read items from the verified Explorer icon list.'
-    }
-    if ($matchesAtPoint.Count -ne 1 -or $matchesAtPoint[0].Owner -ne $explorerPid) {
-        throw 'UIA did not identify exactly one Explorer icon at physical point (39,140).'
-    }
-    $target = $matchesAtPoint[0]
-    try {
-        $runtimeId = $target.Item.GetRuntimeId() -join ','
-        $pattern = $null
-        $supported = $target.Item.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref] $pattern)
-    } catch {
-        throw 'UIA could not read the nominated icon identity or selection pattern.'
-    }
-    if (-not $runtimeId -or -not $supported) {
-        throw 'UIA did not expose the nominated icon identity and selection pattern.'
-    }
-    if ($null -ne $Expected -and ($runtimeId -cne $Expected.RuntimeId -or -not $target.Bounds.Equals($Expected.Bounds))) {
-        throw 'The nominated icon identity or physical rectangle changed.'
-    }
-    try {
-        $startUtc = [DateTime]::UtcNow.ToString('o')
-        $startTicks = $clock.ElapsedTicks
-        $selected = $pattern.Current.IsSelected
-        $endTicks = $clock.ElapsedTicks
-        $endUtc = [DateTime]::UtcNow.ToString('o')
-    } catch {
-        throw 'UIA could not read the nominated icon selected state.'
-    }
+    $expectedTarget = if ($null -ne $Expected) { $Expected.Target }
+    $witness = $report.IconSelectionWitness
+    $sample = [YuauyDesktopEvidence]::ReadIconSelection(
+        $before, $list, $expectedTarget, $witness.PointX, $witness.PointY, $clock)
     $after = [YuauyDesktopEvidence]::Observe($ProbePid, $false, $desktop, $excludedCuaOverlays)
     Assert-SameDesktop $desktop $after
     if ([YuauyDesktopEvidence]::GetConsoleIconList($after) -ne $list -or
         $after.ProbeWindow -ne $before.ProbeWindow -or ($ProbePid -ne 0 -and $probe.HasExited)) {
-        throw 'The icon list or live probe identity changed across the UIA read.'
+        throw 'The icon list or live probe identity changed across the MSAA read.'
+    }
+    if ($ProbePid -ne 0 -and $clock.ElapsedMilliseconds -ge $probeDeadline) {
+        throw 'The witness deadline elapsed during the MSAA read.'
     }
     return @{
-        List = $list; RuntimeId = $runtimeId; Bounds = $target.Bounds
+        List = $list; Target = $sample.Target
         Read = [ordered]@{
-            Selected = $selected; StartTicks = $startTicks; EndTicks = $endTicks
-            StartUtc = $startUtc; EndUtc = $endUtc
+            Selected = $sample.Selected; StartTicks = $sample.StartTicks; EndTicks = $sample.EndTicks
+            StartUtc = $sample.StartUtc; EndUtc = $sample.EndUtc
         }
     }
 }
