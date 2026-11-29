@@ -29,7 +29,7 @@ use windows::{
     core::{Error, w},
 };
 
-use super::super::LifecycleArgs;
+use super::super::{LifecycleArgs, readiness::Retry};
 
 const SHELL: u8 = 1;
 const DISPLAY: u8 = 2;
@@ -154,7 +154,7 @@ impl Progress {
                 "HOST_ATTACHED generation={} topology={topology:?}",
                 self.attachments
             );
-        } else {
+        } else if command != AppCommand::Tick {
             println!("HOST_DETACHED reason=no_eligible_topology");
         }
         Ok(())
@@ -168,11 +168,10 @@ fn run_loop(
     mut simulated_event: Option<AppCommand>,
 ) -> Result<Progress, Outcome> {
     let mut progress = Progress::default();
+    let mut retry = Retry::default();
     progress.reconcile(host, AppCommand::Start, "startup")?;
     if host.active_topology().is_none() {
-        return Err(Outcome::Skip(
-            "host_lifecycle_initial_topology_unavailable".to_owned(),
-        ));
+        retry.arm(Instant::now());
     }
 
     let mut next_frame = Instant::now();
@@ -185,16 +184,36 @@ fn run_loop(
             (SHELL, ShellSignal::ExplorerRestart),
             (DISPLAY, ShellSignal::DisplayChanged),
         ] {
-            if events & flag != 0 && Instant::now() < deadline {
+            if events & flag != 0 && PENDING.get() & QUIT == 0 && Instant::now() < deadline {
                 progress.reconcile(host, command_for_signal(signal), "windows_notification")?;
                 next_frame = Instant::now();
+                if host.active_topology().is_some() {
+                    retry.clear();
+                } else {
+                    retry.arm(next_frame);
+                }
             }
+        }
+        if PENDING.get() != 0 {
+            continue;
+        }
+        if host.active_topology().is_none() && retry.take_due(Instant::now(), deadline) {
+            progress.reconcile(host, AppCommand::Tick, "readiness_retry")?;
+            if host.active_topology().is_some() {
+                retry.clear();
+                next_frame = Instant::now();
+            }
+        }
+        if PENDING.get() != 0 {
+            continue;
         }
         if let Some(command) = simulated_event
             && progress.presented_generation == progress.attachments
             && host.active_topology().is_some()
             && (simulate_at..deadline).contains(&Instant::now())
         {
+            // A simulated command exercises a single rebind. Readiness waits
+            // are armed only by startup or observations of the real desktop.
             simulated_event = None;
             progress.reconcile(host, command, "simulated_event")?;
             progress.simulated_generation = host.active_topology().map(|_| progress.attachments);
@@ -230,17 +249,18 @@ fn run_loop(
             }
             if host.active_topology().is_none() {
                 println!("HOST_DETACHED reason=sampled_invalidation prior_topology={topology:?}");
+                retry.arm(Instant::now());
             }
             next_frame = Instant::now() + Duration::from_millis(16);
         }
 
         // A synchronous notification received during host work must be
-        // processed before blocking. Detached runs wait only on messages
-        // and the same final deadline.
+        // processed before blocking. Detached runs can also wake for an armed
+        // readiness retry, always within the same final deadline.
         if PENDING.get() != 0 {
             continue;
         }
-        let mut wake = deadline;
+        let mut wake = retry.wake_before(deadline).unwrap_or(deadline);
         if host.active_topology().is_some() {
             wake = wake.min(next_frame);
             if simulated_event.is_some() && Instant::now() < simulate_at {
@@ -273,7 +293,7 @@ pub(in super::super) fn run_lifecycle(args: LifecycleArgs) -> Result<String, Out
     let mut adapter = ExistingWorkerW::new(args.duration_ms, position, None)?;
     adapter.lifecycle = Some(LifecycleBounds {
         deadline,
-        invalidated: None,
+        invalidated: Default::default(),
     });
     let mut host = DesktopHost::new(adapter);
     println!(
@@ -301,6 +321,11 @@ pub(in super::super) fn run_lifecycle(args: LifecycleArgs) -> Result<String, Out
     quit?;
     println!("HOST_QUIT cleanup_verified=true listener_destroyed=true");
     let progress = result?;
+    if progress.attachments == 0 {
+        return Err(Outcome::Skip(
+            "host_lifecycle_initial_topology_unavailable".to_owned(),
+        ));
+    }
     if !progress.attached_at_exit {
         return Err(Outcome::Skip("host_lifecycle_ended_detached".to_owned()));
     }

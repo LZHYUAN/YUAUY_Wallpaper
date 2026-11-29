@@ -1,7 +1,8 @@
 //! Existing-WorkerW DirectComposition adapter and one-shot probe driver.
 
 use super::{
-    ClientPosition, PROBE_HEIGHT, PROBE_WIDTH, ProbeArgs, WorkerW, ZLayer, contains, require_modern,
+    ClientPosition, PROBE_HEIGHT, PROBE_WIDTH, ProbeArgs, WorkerW, ZLayer, contains,
+    readiness::InvalidatedTopologies, require_modern,
 };
 use crate::{
     desktop_host_gate::HostTopology,
@@ -550,7 +551,7 @@ pub struct ExistingWorkerW {
 
 struct LifecycleBounds {
     deadline: Instant,
-    invalidated: Option<HostTopology>,
+    invalidated: InvalidatedTopologies,
 }
 
 impl ExistingWorkerW {
@@ -609,21 +610,23 @@ impl DesktopHostAdapter for ExistingWorkerW {
         {
             return Ok(None);
         }
-        let eligible = match self.discover(false) {
-            Ok(topology) => Ok(Some(topology).filter(|topology| {
-                self.lifecycle
-                    .as_ref()
-                    .is_none_or(|run| run.invalidated != Some(*topology))
-            })),
-            Err(Outcome::Skip(_)) => {
-                if let (Some(run), Some(previous)) = (&mut self.lifecycle, previous) {
-                    run.invalidated = Some(previous);
-                }
-                Ok(None)
+        let mut eligible = match self.discover(false) {
+            Ok(topology) => Some(topology),
+            Err(Outcome::Skip(_)) => None,
+            Err(error) => return Err(error),
+        };
+        if let Some(run) = &mut self.lifecycle {
+            // A notification alone can leave the same topology eligible.
+            // Retire the old identity only when discovery observes a change.
+            if let Some(previous) = previous
+                && eligible != Some(previous)
+            {
+                run.invalidated.record(previous);
             }
-            Err(error) => Err(error),
-        }?;
-        if self.lifecycle.is_some() {
+            eligible = eligible.filter(|&topology| run.invalidated.allows(topology));
+            if eligible.is_none() {
+                self.observed = None;
+            }
             println!("HOST_DISCOVERY eligible_topology={eligible:?}");
         }
         Ok(eligible)
@@ -649,20 +652,18 @@ impl DesktopHostAdapter for ExistingWorkerW {
         surface: &DiagnosticSurface,
         topology: HostTopology,
     ) -> Result<bool, Outcome> {
-        if surface.host.existing_topology() != Some(topology) {
-            return Ok(false);
-        }
         let _dpi = PhysicalDpi::enter(surface.position)?;
-        match surface.validate(true) {
-            Ok(()) => Ok(true),
-            Err(Outcome::Skip(_)) => {
-                if let Some(run) = &mut self.lifecycle {
-                    run.invalidated = Some(topology);
-                }
-                Ok(false)
+        if surface.host.existing_topology() == Some(topology) {
+            match surface.validate(true) {
+                Ok(()) => return Ok(true),
+                Err(Outcome::Skip(_)) => {}
+                Err(error) => return Err(error),
             }
-            Err(error) => Err(error),
         }
+        if let Some(run) = &mut self.lifecycle {
+            run.invalidated.record(topology);
+        }
+        Ok(false)
     }
 
     fn release_owned(&mut self, surface: &mut DiagnosticSurface) -> Result<(), Outcome> {

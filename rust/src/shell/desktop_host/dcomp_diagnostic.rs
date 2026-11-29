@@ -8,6 +8,9 @@ use crate::{
     shell::{ShellSignal, command_for_signal},
 };
 
+#[cfg(any(windows, test))]
+mod readiness;
+
 /// Placement experiments reuse the same DirectComposition WARP visual.
 /// Only owned windows are created, positioned and destroyed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
