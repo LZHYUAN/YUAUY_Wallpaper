@@ -37,7 +37,7 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: Lint
-        run: cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+        run: cargo clippy --locked --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings
       - name: Build release executable
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
       - name: WARP clear/present smoke (GitHub runner only; separate from WindowsEnv)
@@ -140,7 +140,16 @@ jobs:
             rust/target/x86_64-pc-windows-msvc/release/probe_usage.exe
             rust/scripts/foundation-inventory.ps1
       - name: Deterministic tests (no desktop or hardware side effects)
-        run: cargo test --locked --target x86_64-pc-windows-msvc
+        run: cargo test --locked --all-features --target x86_64-pc-windows-msvc
+      - name: Owned hidden WARP textured renderer and pixel readback (hosted runner)
+        timeout-minutes: 3
+        run: cargo test --locked --all-features --target x86_64-pc-windows-msvc --lib owned_renderer_warp -- --ignored --nocapture
+      - name: Owned scene cache and injected device-loss recovery (hosted runner)
+        timeout-minutes: 3
+        run: cargo test --locked --all-features --target x86_64-pc-windows-msvc --lib cache_is_per_output_and_recovers_after_injected_loss_report -- --ignored --nocapture
+      - name: Bounded WIC and CPU scheduler to owned WARP smoke (hosted runner)
+        timeout-minutes: 3
+        run: cargo test --locked --all-features --target x86_64-pc-windows-msvc --test owned_runtime_windows -- --ignored --nocapture
       - name: Desktop visual evidence synthetic fixtures (no desktop access)
         run: |
           powershell.exe -NoProfile -NonInteractive -File .\scripts\desktop-dcomp-evidence.ps1 -SelfTest
