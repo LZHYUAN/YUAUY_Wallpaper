@@ -1,0 +1,18 @@
+# T079 · WindowsEnv 25H2 final acceptance · 2026-11-29
+
+**BLOCKED / NOT TESTED end to end.** The target previously reported Windows 11 25H2 build `26200.9974` x64, one Hyper-V virtual output (Win32 refresh enumeration 64 Hz) and no physical GPU visible to the guest inventory. Rust, Cargo, MSVC and linker executables were absent from PATH. Visual Studio C++ and an SDK registry key were detected. A usable installed toolchain remains unverified under T006. [Native inventory](windowsenv-baseline.md#native-availability-inventory-2026-11-29).
+
+The previous transfer used hosted CI artifact `15296441269` from `270c2e1`. On the development host the ZIP and executable hashes were verified. The two WindowsEnv background PowerShell attempts at 04:54:15Z and 04:55:45Z failed with Win32 console output-buffer access denied (`0x5`) before `HASHES_OK`, including the second run with suppressed progress output. There was no verified WindowsEnv invocation of that executable. This final audit used local evidence only. [Prior transfer evidence](t020-t077-development-audit.md#final-hosted-native-verification-and-windowsenv-blocker).
+
+| Acceptance check | Status | Evidence and limit |
+| --- | --- | --- |
+| Opening scene, single and multi-output | BLOCKED | Seeded composition passed locally and hosted hidden WARP submitted one opening. Target visible 11/22-photo runs were NOT TESTED. [Tests](test-summary.md) |
+| No-image tray, reload, pause/resume, Quit | BLOCKED | Deterministic tray/runtime tests passed. Target interaction, icon and notification behavior were NOT TESTED. [Tray evidence](us3-runtime.md) |
+| YAML `max_fps` reload and effective VSync | BLOCKED | Prior hidden WARP requested Present(1) on one virtual 64 Hz output, 12/12 submissions at each cap 60/120/240. Target integrated reload and visible VSync were NOT TESTED. [Pacing](vsync-probe.md#windowsenv-native-measurements-2026-11-29) |
+| Independent WorkerW, strict behind-icon pixels and input, display/Explorer recovery | BLOCKED | Earlier Progman-child probe had zero intended ROI pixel changes. Later experiments used existing topology or were stopped by the ROI guard. Production initialization, reattachment, input and cleanup were NOT TESTED for the integrated executable. [Foundation](foundation-gate.md) · [ROI guard](windows25h2-rdp-roi-guard-2026-11-28.md) |
+| CPU-mode scheduling and zero idle draws/samples | BLOCKED | Prior standalone WindowsEnv CPU probe passed. Hosted WARP used one native sample at one normal deadline. Target integrated CPU threshold, recovery and idle counters were NOT TESTED. [Native runtime](us-runtime-native.md) · [Performance](performance.md) |
+| Sign-in and current-user registry cleanup | BLOCKED | Mock transactions and developer tray only. Authorized disposable-user live write/delete/readback and sign-in were NOT TESTED. [Autostart review](security-review.md) |
+
+Prior existing-host experiments at the nominated ROI observed all 41,800 exact marker pixels per capture, zero other changed pixels and cleanup, including a separate run against a reported replacement Explorer topology. The controller still returned exit 3 (overlay unverified). Independent initialization, supervised live host loss/reattachment and strict icon input remained unverified. [ROI guard](windows25h2-rdp-roi-guard-2026-11-28.md#experimental-render-on-the-replacement-explorer-topology).
+
+The remaining run requires an authorized interactive test desktop, a verified executable hash and a production-capable desktop host. Record redacted visible and timing evidence for each quickstart acceptance scenario. [Quickstart](../quickstart.md).
