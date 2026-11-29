@@ -157,6 +157,44 @@ impl MonitorTopology {
         // rounded below draw. Report explicitly rather than crash or skew weight.
         Err(MonitorError::SelectionUnavailable)
     }
+
+    /// Match displays by ID across renumbering and resizes. Return removals
+    /// first so the caller can release obsolete surfaces before creating new ones.
+    pub(crate) fn reconcile(&mut self, mut next: MonitorTopology) -> Vec<SurfaceChange> {
+        let mut changes = Vec::new();
+        for previous in self.records() {
+            if !next
+                .records()
+                .iter()
+                .any(|current| current.id == previous.id)
+            {
+                changes.push(SurfaceChange::Remove(previous.clone()));
+            }
+        }
+
+        for current in next.records_mut() {
+            let previous = self.records().iter().find(|old| old.id == current.id);
+            match previous {
+                Some(previous) if previous.bounds == current.bounds => {
+                    current.surface = previous.surface;
+                }
+                Some(previous) => {
+                    current.surface = SurfaceLifetime::Unbound;
+                    changes.push(SurfaceChange::Recreate {
+                        previous: previous.clone(),
+                        current: current.clone(),
+                    });
+                }
+                None => {
+                    current.surface = SurfaceLifetime::Unbound;
+                    changes.push(SurfaceChange::Add(current.clone()));
+                }
+            }
+        }
+
+        *self = next;
+        changes
+    }
 }
 
 /// Native surface work implied by a validated topology change.
@@ -223,46 +261,14 @@ impl<T> MonitorScenes<T> {
             .map(|record| &mut record.surface)
     }
 
-    /// Match displays by ID across renumbering and resizes. Return removals
-    /// first so the caller can release obsolete surfaces before creating new ones.
-    pub fn reconcile(&mut self, mut next: MonitorTopology) -> Vec<SurfaceChange> {
-        let mut changes = Vec::new();
-        for previous in self.topology.records() {
-            if !next
-                .records()
-                .iter()
-                .any(|current| current.id == previous.id)
-            {
-                self.scenes.remove(&previous.id);
-                changes.push(SurfaceChange::Remove(previous.clone()));
+    /// Match displays by ID across renumbering and resizes and drop removed scenes.
+    pub fn reconcile(&mut self, next: MonitorTopology) -> Vec<SurfaceChange> {
+        let changes = self.topology.reconcile(next);
+        for change in &changes {
+            if let SurfaceChange::Remove(record) = change {
+                self.scenes.remove(&record.id);
             }
         }
-
-        for current in next.records_mut() {
-            let previous = self
-                .topology
-                .records()
-                .iter()
-                .find(|old| old.id == current.id);
-            match previous {
-                Some(previous) if previous.bounds == current.bounds => {
-                    current.surface = previous.surface;
-                }
-                Some(previous) => {
-                    current.surface = SurfaceLifetime::Unbound;
-                    changes.push(SurfaceChange::Recreate {
-                        previous: previous.clone(),
-                        current: current.clone(),
-                    });
-                }
-                None => {
-                    current.surface = SurfaceLifetime::Unbound;
-                    changes.push(SurfaceChange::Add(current.clone()));
-                }
-            }
-        }
-
-        self.topology = next;
         changes
     }
 }

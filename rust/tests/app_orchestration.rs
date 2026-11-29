@@ -5,14 +5,14 @@ use std::{
     time::Duration,
 };
 use yuauy_wallpaper::{
-    app_state::{AppCommand, AppRuntime, AppServices, Displays},
+    app_state::{
+        AppCommand, AppRuntime, AppServices, Displays,
+        scene_model::{BindReason, SceneFrame, SceneLayer, SceneSink},
+    },
     error::AppError,
     monitor::{MonitorBounds, MonitorId, MonitorRecord, SurfaceChange},
     platform::{FileCatalog, MonotonicClock, TotalUsageSampler, UsageMetric, UsageReading},
-    render::{
-        image_decode::{DecodedImage, ImageDecodeError, ImageDecoder, ImageFormat},
-        scene::{BindReason, SceneFrame, SceneLayer, SceneSink},
-    },
+    render::image_decode::{DecodedImage, ImageDecodeError, ImageDecoder, ImageFormat},
     settings::WallpaperSettings,
     tray::{SettingsNotice, TrayAction},
 };
@@ -703,4 +703,112 @@ fn failed_final_submission_does_not_commit_or_start_the_idle_interval() {
     let final_frames = fixture.tick(&mut app, seconds(35));
     assert!(matches!(&final_frames[..], [Event::Draw(_, layers)] if layers.len() == 12));
     assert_eq!(app.next_deadline(), Some(seconds(65)));
+}
+
+#[test]
+fn failed_frame_retries_on_one_future_wakeup_without_resampling_or_reclaiming() {
+    let fixture = Fixture::new(25);
+    let mut app = started(&fixture, 1, "unused.yaml".into());
+    fixture.0.load.set(UsageReading::Percent(0.0));
+    fixture.set_time(seconds(32));
+    fixture.0.fail_present.set(true);
+    assert_eq!(
+        app.dispatch(AppCommand::Tick),
+        Err(AppError::DesktopUnavailable)
+    );
+    assert!(matches!(
+        &fixture.take()[..],
+        [Event::Sample(..), Event::Decode(_)]
+    ));
+    let retry = app.next_deadline().unwrap();
+    assert!(retry > fixture.elapsed());
+    fixture.0.fail_present.set(true);
+    assert!(fixture.tick(&mut app, seconds(32)).is_empty());
+    fixture.set_time(retry);
+    assert_eq!(
+        app.dispatch(AppCommand::Tick),
+        Err(AppError::DesktopUnavailable)
+    );
+    assert!(fixture.take().is_empty());
+    let retry_again = app.next_deadline().unwrap();
+    assert!(retry_again > retry);
+    assert!(matches!(
+        &fixture.tick(&mut app, retry_again)[..],
+        [Event::Draw(..)]
+    ));
+    assert_eq!(fixture.tray(&mut app, TrayAction::Quit), [Event::Quit]);
+    assert_eq!(app.next_deadline(), None);
+}
+
+#[test]
+fn reconnecting_the_same_outputs_after_an_empty_snapshot_replays_retained_scenes() {
+    let fixture = Fixture::new(25);
+    let mut app = fixture.app(2, "unused.yaml".into());
+    app.dispatch(AppCommand::Start).unwrap();
+    fixture.take();
+    let composed = fixture.tick(&mut app, seconds(2));
+    app.update_displays(displays(0)).unwrap();
+    assert!(
+        matches!(&fixture.take()[..], [Event::Bind(BindReason::DisplayChanged, changes)]
+        if matches!(&changes[..], [SurfaceChange::Remove(_), SurfaceChange::Remove(_)]))
+    );
+    assert_eq!(app.next_deadline(), None);
+    assert!(fixture.tick(&mut app, seconds(100)).is_empty());
+    app.update_displays(displays(2)).unwrap();
+    let restored = fixture.take();
+    assert!(
+        matches!(&restored[0], Event::Bind(BindReason::DisplayChanged, changes)
+        if matches!(&changes[..], [SurfaceChange::Add(_), SurfaceChange::Add(_)]))
+    );
+    assert_eq!(restored[1..], composed);
+    assert_eq!(app.next_deadline(), Some(seconds(130)));
+}
+
+#[test]
+fn retrying_a_failed_display_bind_keeps_the_unapplied_surface_changes() {
+    let fixture = Fixture::new(25);
+    let mut app = started(&fixture, 1, "unused.yaml".into());
+    fixture.0.fail_bind.set(true);
+    assert_eq!(
+        app.update_displays(displays(2)),
+        Err(AppError::DesktopUnavailable)
+    );
+    let failed = fixture.take();
+    assert!(
+        matches!(&failed[..], [Event::Bind(BindReason::DisplayChanged, changes)]
+        if matches!(&changes[..], [SurfaceChange::Add(_)]))
+    );
+    assert_eq!(app.next_deadline(), None);
+    app.dispatch(AppCommand::DisplayChanged).unwrap();
+    let retry = fixture.take();
+    assert_eq!(retry[0], failed[0]);
+    assert!(
+        matches!(&retry[1..], [Event::Draw(id, layers)] if id == "output-0" && layers.len() == 11)
+    );
+    assert_eq!(app.next_deadline(), Some(seconds(32)));
+}
+
+#[test]
+fn failed_scene_replay_retries_while_paused_without_restarting_playback() {
+    let fixture = Fixture::new(25);
+    let mut app = fixture.app(1, "unused.yaml".into());
+    app.dispatch(AppCommand::Start).unwrap();
+    fixture.take();
+    let composed = fixture.tick(&mut app, seconds(2));
+    assert!(fixture.tray(&mut app, TrayAction::Pause).is_empty());
+
+    fixture.0.fail_present.set(true);
+    assert_eq!(
+        app.dispatch(AppCommand::ShellRestart),
+        Err(AppError::DesktopUnavailable)
+    );
+    assert_eq!(
+        fixture.take(),
+        [Event::Bind(BindReason::ShellRestart, vec![])]
+    );
+    let retry = app.next_deadline().unwrap();
+    assert!(retry > fixture.elapsed());
+    assert!(fixture.tick(&mut app, seconds(2)).is_empty());
+    assert_eq!(fixture.tick(&mut app, retry), composed);
+    assert_eq!(app.next_deadline(), None);
 }

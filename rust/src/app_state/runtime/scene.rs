@@ -8,8 +8,9 @@ use crate::{
     },
     image_queue::ImageClaim,
     monitor::MonitorBounds,
-    render::scene::{SceneFrame, SceneImage, SceneLayer},
 };
+
+use super::super::scene_model::{SceneFrame, SceneImage, SceneLayer};
 
 pub(super) type Picture<T> = Rc<ImageClaim<T>>;
 

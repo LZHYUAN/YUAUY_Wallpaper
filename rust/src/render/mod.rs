@@ -11,7 +11,6 @@ use crate::{
 use std::time::Duration;
 
 pub mod image_decode;
-pub mod scene;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderBackend {

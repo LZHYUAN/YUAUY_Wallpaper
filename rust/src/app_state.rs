@@ -88,4 +88,5 @@ pub use image_recovery::{ImageSourceEvent, ImageSourceStatus, NoImagesRecovery};
 
 mod queue_source;
 mod runtime;
+pub mod scene_model;
 pub use runtime::{AppRuntime, AppServices, Displays};

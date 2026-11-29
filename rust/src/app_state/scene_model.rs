@@ -4,6 +4,7 @@ use crate::{
     error::AppError,
     image_queue::ImageClaim,
     monitor::{MonitorRecord, SurfaceChange},
+    render::image_decode::DecodedImage,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,8 @@ pub enum SceneLayer<'a, T> {
 pub trait SceneSink<T> {
     /// Reconcile owned surfaces with the full topology. On shell restart all
     /// surfaces may need replacement, even when the monitor IDs match.
+    /// Changes are relative to the last successful bind. An adapter should
+    /// reconcile against the full snapshot and tolerate a retry after partial work.
     fn bind(
         &mut self,
         reason: BindReason,
@@ -62,7 +65,7 @@ pub trait SceneImage {
     fn pixel_size(&self) -> [u32; 2];
 }
 
-impl SceneImage for super::image_decode::DecodedImage {
+impl SceneImage for DecodedImage {
     fn pixel_size(&self) -> [u32; 2] {
         [self.width, self.height]
     }
