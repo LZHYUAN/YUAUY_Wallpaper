@@ -39,7 +39,7 @@ jobs:
       - name: Lint
         run: cargo clippy --locked --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings
       - name: Build release executable
-        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+        run: cargo build --locked --release --all-features --target x86_64-pc-windows-msvc
       - name: WARP clear/present smoke (GitHub runner only; separate from WindowsEnv)
         continue-on-error: true
         run: |
@@ -131,6 +131,7 @@ jobs:
           retention-days: 3
           if-no-files-found: error
           path: |
+            rust/target/x86_64-pc-windows-msvc/release/yuauy-wallpaper.exe
             rust/target/x86_64-pc-windows-msvc/release/probe_d3d11.exe
             rust/target/x86_64-pc-windows-msvc/release/probe_workerw.exe
             rust/target/x86_64-pc-windows-msvc/release/probe_desktop_d3d11.exe
