@@ -6,7 +6,7 @@
 
 **Tests**: Mandatory. The approved specification demands deterministic equation, geometry, image-queue, scheduling, YAML, WindowsEnv and physical-GPU acceptance tests. Write tests first for the relevant story, verify the meaningful failure, then implement the corresponding behavior; record actual PASS/FAIL/SKIPPED evidence instead of assuming WindowsEnv has a physical GPU.
 
-**Organization**: Phase 1 Setup → Phase 2 Foundational → P1 story phases in dependency order (**US5 → US1 → US2**) → P2 (**US3 → US4**) → Final acceptance. Story IDs retain their original `spec.md` identifiers, even where execution order differs. Every task is intentionally unchecked; generating this list is not implementing it.
+**Organization**: Phase 1 Setup → Phase 2 Foundational → P1 story phases in dependency order (**US5 → US1 → US2**) → P2 (**US3 → US4**) → Final acceptance. Story IDs retain their original `spec.md` identifiers. The development order below identifies work that can proceed before integrated acceptance. Checkboxes track recorded task completion.
 
 ## Format: `[ID] [P?] [Story] Description`
 
@@ -30,13 +30,13 @@
 - [ ] T006 Record the actual WindowsEnv 25H2 build number, installed Rust/MSVC/SDK availability, D3D11/WARP readiness and GPU absence/presence in `specs/001-rust-wallpaper-app/evidence/windowsenv-baseline.md`; mark unsupported checks SKIPPED, not PASS.
 - [X] T007 [P] Document Rust build/test commands and test-data privacy requirements for WindowsEnv in `rust/README.md`, linked to `specs/001-rust-wallpaper-app/quickstart.md` and the pinned toolchain.
 
-**Checkpoint**: A reproducible Rust project is present, source reference vectors are frozen and WindowsEnv prerequisites are recorded. A successful native build is required before starting feature code.
+**Checkpoint**: The Rust project and frozen source reference vectors are available for deterministic development. T006 remains open for WindowsEnv toolchain verification. Keep native build and runtime evidence for the Windows acceptance checkpoints.
 
 ---
 
-## Phase 2: Foundational (Blocking Technical Probes and Interfaces)
+## Phase 2: Foundational (Technical Probes and Interfaces)
 
-**Purpose**: Prove the Windows APIs and shared seams before committing production behavior. A failed probe is a design blocker, not permission to replace the C# formulas or silently abandon DirectX.
+**Purpose**: Prove the Windows APIs and shared seams before enabling production behavior. Failed probes block the affected integration and release checks. The exact C# formulas and Direct3D design still apply to development.
 
 - [X] T008 Build/run a D3D11 device-creation and clear/present probe in `rust/src/bin/probe_d3d11.rs`, explicitly testing WARP on WindowsEnv, distinguishing hardware/WARP driver type, and recording real output in `specs/001-rust-wallpaper-app/evidence/d3d11-warp.md`.
 - [X] T009 Implement a minimal reversible WorkerW/desktop-host probe in `rust/src/bin/probe_workerw.rs` and record whether the surface stays behind desktop icons on WindowsEnv in `specs/001-rust-wallpaper-app/evidence/workerw.md`; restore original desktop state after each probe.
@@ -53,11 +53,13 @@
 
 **Diagnostic execution closure (2026-11-04).** T009/T019 cover the bounded desktop-host probe, native WARP/Win32 checks, and the recorded invisible underlay on that WindowsEnv topology. [November 4 native closure](evidence/t009-t019-closure-2026-11-04.md).
 
-**Current evidence (2026-11-29).** On build `26200.9974`, the replacement Explorer topology reproduced the experimental exact-marker captures. A later experimental run witnessed live icon selection and confirmed owned-window cleanup. The strict retry stopped at ROI preflight. Authorized live Explorer restart tests confirmed active-loss cleanup; without Lively the replacement Explorer had no WorkerW and bounded retries and cold start exited safely detached. The Foundation Gate remains **BLOCKED** with independent initialization, actual reattachment after loss, icon pixel comparison and right-click acceptance still open. T037 remains unchecked. [Independent-host restart evidence](evidence/windows25h2-existing-workerw-dcomp-2026-11-28.md#independent-host-restart-and-cold-start-result-2026-11-29). [Replacement-topology evidence](evidence/windows25h2-rdp-roi-guard-2026-11-28.md#experimental-render-on-the-replacement-explorer-topology), [Live selection and strict retry](evidence/windows25h2-existing-workerw-dcomp-2026-11-28.md#live-icon-selection-witness--2026-11-29).
+**Current evidence (2026-11-29).** On build `26200.9974`, the replacement Explorer topology reproduced the experimental exact-marker captures. A later experimental run witnessed live icon selection and confirmed owned-window cleanup. The strict retry stopped at ROI preflight. Authorized live Explorer restart tests confirmed active-loss cleanup; without Lively the replacement Explorer had no WorkerW and bounded retries and cold start exited safely detached. Integrated desktop acceptance remains **BLOCKED** with independent initialization, actual reattachment after loss, and the strict icon and cleanup checks still open. T037 remains unchecked. [Independent-host restart evidence](evidence/windows25h2-existing-workerw-dcomp-2026-11-28.md#independent-host-restart-and-cold-start-result-2026-11-29). [Replacement-topology evidence](evidence/windows25h2-rdp-roi-guard-2026-11-28.md#experimental-render-on-the-replacement-explorer-topology), [Live selection and strict retry](evidence/windows25h2-existing-workerw-dcomp-2026-11-28.md#live-icon-selection-witness--2026-11-29).
 
 T006 remains **PARTIAL** after the native availability inventory, with installed toolchain usability unverified. T010 recorded diagnostic hidden-WARP timings on a virtual 64 Hz output. Physical refresh/cap cases were unavailable and visible VSync remains unverified. T006 and T010 remain unchecked. [WindowsEnv baseline](evidence/windowsenv-baseline.md), [Native pacing readback](evidence/vsync-probe.md#windowsenv-native-measurements-2026-11-29).
 
-**Checkpoint (blocking)**: WARP and desktop-host viability are evidenced, the Rust app builds, and deterministic interfaces exist. GPU-specific physical hardware checks remain explicitly pending rather than faked on WindowsEnv.
+**Development checkpoint**: The deterministic interfaces and bounded diagnostics support the work listed below. Allow hidden or app-owned test surfaces and explicitly enabled existing-host-only developer builds that stay safely detached when an eligible WorkerW is absent. Keep production desktop hosting disabled by default. Private Explorer messages and workarounds for the prior tool restriction are outside this scope.
+
+**Integrated desktop and release checkpoint (blocking)**: Full independent WorkerW initialization without another wallpaper app, real Explorer recovery including reattachment, and strict behind-icon appearance, left-click selection, right-click and owned-resource cleanup must all pass. WindowsEnv integration and independent physical GPU/mixed-Hz acceptance still apply, including visible VSync and the refresh/cap checks. T006, T010 and T037 remain unchecked. [Foundation gate evidence](evidence/foundation-gate.md).
 
 ---
 
@@ -239,29 +241,28 @@ Each source requirement and acceptance criterion is assigned to at least one imp
 
 ### Phase Dependencies
 
-1. **Setup (T001–T007)** precedes all remaining tasks; within Setup, `[P]` tasks operate on different files after project paths exist.
-2. **Foundational (T008–T019)** precedes every user story. Device/shell/window proofs must produce usable WindowsEnv evidence before production GPU/WorkerW adapters. `T010`/`T011` are independent probes and may run together.
-3. **US5 (T020–T030, P1)** starts after foundation; global queue and empty-source API must exist before real slideshow and startup image claims.
-4. **US1 (T031–T044, P1, MVP)** needs the completed US5 global image provider and verified foundational D3D11/WorkerW probes. Its pure math and geometry test/code can be developed in parallel with US5, but integrated slideshow acceptance waits for US5.
-5. **US2 (T045–T054, P1)** requires the US5 queue and US1 rendering/monitor surfaces. It MUST use a separate startup animation implementation and cannot change US1's C# math.
-6. **US3 (T055–T066, P2)** shares the `app_state` and Windows message window but its pure YAML/autostart tests and module implementation can proceed independently after foundation; final tray integration waits for US5/US1 UI state and US2 startup.
-7. **US4 (T067–T077, P2)** requires the foundational sampler probes and image queue; deterministic scheduler development can overlap US3, but final wiring into tray and wallpaper depends on US1/US3.
-8. **Polish (T078–T087)** follows the desired stories. Actual physical GPU/multi-monitor validation T080 may require a separate authorized machine; it is a release blocking gate, never silently substituted by WindowsEnv WARP.
+1. **Setup and foundation (T001–T019).** Use the existing build, frozen C# reference and test seams for development. T006 and T010 remain open for their native evidence. T009/T019 record diagnostic execution and its outcomes.
+2. **US5 (T020–T030, P1) is first.** Start with **T020**, the red seeded no-repeat cycle tests in `rust/tests/image_queue_cycle.rs`. T021/T022 can follow alongside T020 in their separate test files. Then implement T023–T026 and T028 after the relevant red tests, using the queue API for T028. T027 can proceed independently with fixture bytes on a Windows developer/test build because WIC needs no desktop host. T029 uses the queue and a mock compositor. T030 records independent results, including any outstanding decode validation. Real slideshow and startup claims depend on the shared queue. Live tray and rendering checks still require their respective story integration.
+3. **US1 (T031–T044, P1, MVP).** After starting US5, prioritize T031/T032/T034 and then T035/T036 for exact golden math, geometry, monitor state and deterministic pacing. T033 tests may be authored now. T038/T039/T041 can exercise D3D11, WIC/texture upload and pacing on hidden or app-owned surfaces as their prerequisites land. T040 can use a recording renderer. T042 geometry and lifecycle seams and T043 slideshow wiring can use owned surfaces or explicitly enabled existing-host-only developer builds once dependencies are ready. T037 remains open for independent initialization and strict desktop acceptance. Simulated events and existing-host attachment are development evidence. Integrated US1 acceptance requires T033 live desktop checks, full T042 recovery and mixed-rate verification, T043 on-desktop integration and T044 WindowsEnv evidence on the independently initialized host, with the US5 provider in place.
+4. **US2 (T045–T054, P1).** T045–T049 and the deterministic startup/availability state in T051/T052 can proceed with the US5 queue and US1 monitor model. Preserve the separate main-first, ten-behind, staggered startup, shared queue and zero utilization reads during startup. T050 needs the US1 renderer and pacing and may be exercised on owned surfaces. Live shell reinitialization in T052 and integrated startup evidence in T053/T054 wait for accepted host and renderer behavior. Keep normal C# golden outputs exact.
+5. **US3 (T055–T066, P2).** T055–T059 can proceed with pure YAML, mock-registry and state tests as dependencies land. T063 transaction logic can be exercised through a registry mock. Final tray/state/relaunch wiring in T060–T064 uses the real Windows message loop and the US5/US1/US2 state. T065 requires WindowsEnv integration. T066 still requires the authorized disposable user/session and real write/delete/read-back evidence.
+6. **US4 (T067–T077, P2).** T067–T070 and T073–T075 can proceed with an injected clock, queue and sampler. T071/T072 use the foundational sampler findings and retain their native verification requirements. T076 may be exercised with doubles as the queue, tray and render contracts land. Final wiring depends on US1/US3, and T077 retains both deterministic and WindowsEnv CPU-mode scheduling acceptance. Physical whole-system GPU acceptance remains required at T080.
+7. **Polish and release (T078–T087).** Record each result at the scope actually exercised. T079 requires full WindowsEnv integration, T080 independent physical GPU and real mixed-Hz evidence, and T087 a release decision backed by all mandatory results. Hidden WARP, simulated events, or experimental existing-host runs leave the corresponding live checks open.
 
 ### User Story Dependencies and Independent Acceptance
 
 | Story | Priority | Needs | Independently testable success |
 | --- | --- | --- | --- |
-| US5 — image picker | P1 | Foundation | Every cycle covers the available paths once; empty remains quiescent and auto-rescans once on due time; 0/1/3/11/22 folders validated. |
-| US1 — desktop & normal animation | P1 | Foundation + US5 | Legacy `cosh`/phase/geometry tests pass; WorkerW wallpaper renders in WindowsEnv; monitor area weighting and VSync+FPS cap proven. |
-| US2 — new opening scene | P1 | Foundation + US5 + US1 | One main plus ten behind each monitor, staggered overlap, startup load-guard bypass and idle conclusion. |
-| US3 — tray & YAML | P2 | Foundation; US1/US2 for final wiring | YAML rejects old dual thresholds, defaults 30/60/120, tray empty notification, autostart toggles HKCU immediately with read-back. |
-| US4 — scheduled load guard | P2 | Foundation + US5; US1/US3 for final wiring | On deadline only, 59.9% plays, >=60% skips, next full interval retries, startup/idle/no-images samples remain zero. |
+| US5 — image picker | P1 | Existing test seams; Windows WIC for native decode | Every cycle covers the available paths once; empty remains quiescent and auto-rescans once on due time; 0/1/3/11/22 folders validated. |
+| US1 — desktop & normal animation | P1 | C# fixture and test seams for core; US5 + accepted desktop host for integration | Legacy `cosh`/phase/geometry tests pass; WorkerW wallpaper renders in WindowsEnv; monitor area weighting and VSync+FPS cap proven. |
+| US2 — new opening scene | P1 | US5 queue and US1 monitor model for core; US1 renderer and host for integration | One main plus ten behind each monitor, staggered overlap, startup load-guard bypass and idle conclusion. |
+| US3 — tray & YAML | P2 | Test seams for core; US5/US1/US2 for final tray wiring | YAML rejects old dual thresholds, defaults 30/60/120, tray empty notification, autostart toggles HKCU immediately with read-back. |
+| US4 — scheduled load guard | P2 | Test seams and US5 for core; US1/US3 for final wiring | On deadline only, 59.9% plays, >=60% skips, next full interval retries, startup/idle/no-images samples remain zero. |
 
 ### Suggested Parallel Work
 
 - **Foundation**: after T001–T002, T003 CI, T004 ignore rules, T005 golden source fixture, and T007 guide may proceed in parallel; T010 timing probe and T011 load probe are independent of each other after Windows WARP/toolchain availability.
-- **US5**: T020/T021/T022 separate test suites can be prepared together, while T023 candidate model uses a different source file; queue logic is serialized inside T024–T026.
+- **US5**: T020/T021/T022 separate test suites can be prepared together. Begin the corresponding queue code at T023 after the red tests. Queue logic is serialized inside T024–T026.
 - **US1**: T031 math goldens, T032 monitor selection, T033 native render tests and T034 pacing tests are separate test files; T035 animation math and T036 monitor state may be developed independently after fixtures are ready.
 - **US2**: T045 startup scene and T046 startup load-bypass tests are independent; startup math resides only in `rust/src/animation/startup.rs`.
 - **US3**: T055 YAML tests, T056 reload tests and T057 registry mock tests are separate files and can run concurrently; T058 parser implementation and T063 registry adapter should avoid editing shared tray state simultaneously.
@@ -272,10 +273,9 @@ Each source requirement and acceptance criterion is assigned to at least one imp
 
 ### MVP First (Foundation + US5 + US1)
 
-1. Complete T001–T019; verify WARP/WorkerW platform viability and freeze C# golden vectors.
-2. Complete T020–T030; certify one global non-repeating image queue and zero-image recovery.
-3. Complete T031–T044; test Rust wallpaper render/animation behind icons with source-equivalent formulas and VSync+`max_fps=120`.
-4. **STOP and validate** the independent US1 wallpaper MVP and record test evidence, not just compilation.
+1. Start T020 and carry US5 through its independent T030 evidence, with WIC validation tracked at T027/T030.
+2. Proceed with pure US1 math and geometry, owned-surface renderer/pacing work and the US2/US3/US4 core as listed above.
+3. Complete the outstanding native foundation and host checks before integrated desktop acceptance. Validate US1 behind icons with source-equivalent formulas, real shell/display recovery and VSync plus the configured cap. Record the integrated evidence before claiming the desktop MVP.
 
 ### Incremental Delivery
 

@@ -4,7 +4,7 @@
 
 **Input**: `spec.md` (FR-001～FR-030), [Constitution v2.4.0](../../.specify/memory/constitution.md), [舊版行為稽核](reference-audit.md).
 
-**Phase**: Spec Kit `$speckit-plan` / implementation design; **no Rust implementation or Windows integration tests have been run yet**. This document is an implementation proposal, not a release certificate.
+**Phase**: Spec Kit `$speckit-plan` / implementation design, with the approved development and release scope below. Recorded diagnostic outcomes are in [foundation gate evidence](evidence/foundation-gate.md).
 
 ## Summary
 
@@ -103,7 +103,16 @@ rust/
 
 **Structure Decision**: A single Rust crate under `rust/` keeps the original C# root untouched while retaining testable modules; promote to a Cargo workspace only when compile-time integration warrants it. No continuous renderer, duplicate per-monitor picker, or installer service is needed.
 
+## Development and Release Gates
+
+- **Development may proceed within the verified boundaries.** Start with the US5 test-first queue and empty-source work in T020–T030, including independent WIC work at T027. The next task is T020, the seeded global shuffle-cycle tests. Then prioritize pure US1 golden math and monitor geometry, D3D11 renderer work on hidden or app-owned test surfaces, and the isolated US2 startup, US3 settings and mock autostart, and US4 scheduler core. Follow the [task dependencies and test-first order](tasks.md#dependencies--execution-order).
+- Windows developer builds may use an explicit, existing-host-only path. Attach only to an eligible WorkerW already present, stay safely detached if none is available, and clean up app-owned resources on loss or exit. Hidden or app-owned test surfaces may exercise WIC, renderer and lifecycle behavior independently. Keep desktop hosting disabled by default in production. The development scope excludes private Explorer messages and any workaround of the prior tool restriction.
+- **Integrated desktop acceptance and release remain blocked.** Full WorkerW initialization must work independently on cold start with no eligible host and no other wallpaper app. Prove actual reattachment after real Explorer loss, plus strict behind-icon appearance checks, left-click selection, right-click behavior, and teardown of all owned resources. Complete WindowsEnv WARP/CPU integration and separate physical GPU rendering and whole-system GPU sampling acceptance. Verify visible VSync and YAML cap behavior for startup and normal animation, including the SC-015 refresh/cap matrix where available and real mixed-Hz outputs required by SC-017. T006, T010 and T037 remain open. Keep experimental, simulated, hidden-window, unsupported and blocked results at their measured scope. See [foundation gate evidence](evidence/foundation-gate.md).
+- This decision changes work ordering and developer scope only. All FR-001–FR-030 and SC-001–SC-017 and their test gates apply. Keep the exact C# golden math and duration for normal transitions. Startup still presents one centered main image first, then ten overlapping, randomly staggered slides behind it on each monitor, sharing the global queue and making zero load reads before normal scheduling begins.
+
 ## Workstreams and Ordering
+
+The workstreams below describe implementation and acceptance. Follow the development gate and task dependencies above to schedule work that can proceed before the Windows acceptance checks.
 
 1. **Ground-truth and Windows API spikes**: extract immutable `master` animation samples and edge cases; confirm WindowsEnv build/runtime, D3D11 WARP path, WorkerW integration, tray notifications, and whether a simple one-shot bounded GPU/CPU load sample is available. If an API is unsuitable, document alternatives before writing the production adapter.
 2. **Platform-free core**: typed config (30 seconds / one 60% threshold / max_fps default 120), image queue with cycle-end rescan, deterministic monitor selection, scheduler with empty-source deadlines and GPU gate, legacy animation math; lock in golden tests first.
